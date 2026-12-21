@@ -116,12 +116,34 @@ async def on_message(event):
         log.exception("eroare la executie: %s", e)
 
 
+async def previzualizare(n=15):
+    """La pornire, citeste ultimele mesaje si arata ce a inteles - FARA sa execute."""
+    log.info("--- Previzualizare ultimele %d mesaje (NU execut, doar arat ce citesc) ---", n)
+    gasite = 0
+    for ch in CANALE:
+        async for m in client.iter_messages(ch, limit=n):
+            text = m.message or ""
+            if not text.strip():
+                continue
+            sig = read_best(text)
+            if sig is None:
+                sig = parse_signal(text)
+            if sig and sig.get("is_management"):
+                continue
+            if sig and is_tradeable(sig):
+                gasite += 1
+                log.info("  [vechi] %s %s entry=%s SL=%s TP=%s",
+                         sig["side"], sig["symbol"], sig["entry"], sig["sl"], sig["tps"])
+    log.info("--- Gata previzualizarea: %d semnale citite din trecut. De-acum astept semnale NOI. ---", gasite)
+
+
 def main():
     executor.connect()
     log.info("Pornit. DRY_RUN=%s. Ascult canalele: %s",
              CFG["DRY_RUN"], CANALE or "(toate)")
     log.info("Prima data va cere codul de logare Telegram (de pe telefonul tau).")
     client.start()
+    client.loop.run_until_complete(previzualizare())
     client.run_until_disconnected()
 
 
