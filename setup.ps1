@@ -3,7 +3,8 @@ $ErrorActionPreference = "Stop"
 Write-Host "==== 1/4 Instalez Python 3.12 ====" -ForegroundColor Cyan
 $py = "$env:TEMP\py.exe"
 Invoke-WebRequest "https://www.python.org/ftp/python/3.12.8/python-3.12.8-amd64.exe" -OutFile $py
-Start-Process $py -ArgumentList "/quiet InstallAllUsers=0 PrependPath=1 Include_pip=1" -Wait
+Unblock-File $py   # scoate blocajul SmartScreen (fisier de pe internet)
+Start-Process $py -ArgumentList "/quiet InstallAllUsers=0 PrependPath=1 Include_pip=1 SimpleInstall=1" -Wait
 $python = "$env:LOCALAPPDATA\Programs\Python\Python312\python.exe"
 if (-not (Test-Path $python)) { $python = "python" }
 
@@ -22,6 +23,7 @@ Write-Host "==== 3/4 Instalez bibliotecile Python ====" -ForegroundColor Cyan
 Write-Host "==== 4/4 Descarc MetaTrader 5 (RoboForex) pe Desktop ====" -ForegroundColor Cyan
 try {
   Invoke-WebRequest "https://download.mql5.com/cdn/web/roboforex.ltd/mt5/roboforex5setup.exe" -OutFile "$env:USERPROFILE\Desktop\mt5setup.exe"
+  Unblock-File "$env:USERPROFILE\Desktop\mt5setup.exe"
   Write-Host "MT5 descarcat pe Desktop: mt5setup.exe"
 } catch {
   Write-Host "Nu am putut descarca MT5 automat - il iei de pe site-ul RoboForex (butonul Download terminal)." -ForegroundColor Yellow
