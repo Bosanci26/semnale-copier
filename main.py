@@ -34,7 +34,10 @@ log = logging.getLogger("main")
 API_ID = int(os.environ["TG_API_ID"])
 API_HASH = os.environ["TG_API_HASH"]
 # canalul: @username, link, sau id numeric. Mai multe separate prin virgula.
-CANALE = [c.strip() for c in os.environ.get("TG_CHANNELS", "").split(",") if c.strip()]
+def _chan(c):
+    c = c.strip()
+    return int(c) if c.lstrip("-").isdigit() else c
+CANALE = [_chan(c) for c in os.environ.get("TG_CHANNELS", "").split(",") if c.strip()]
 
 CFG = {
     "DRY_RUN": os.environ.get("DRY_RUN", "true").lower() != "false",

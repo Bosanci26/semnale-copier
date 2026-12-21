@@ -17,7 +17,8 @@ from parser import parse_signal, is_tradeable
 load_dotenv()
 API_ID = int(os.environ["TG_API_ID"])
 API_HASH = os.environ["TG_API_HASH"]
-CHAN = os.environ.get("TG_CHANNELS", "").split(",")[0].strip()
+_c = os.environ.get("TG_CHANNELS", "").split(",")[0].strip()
+CHAN = int(_c) if _c.lstrip("-").isdigit() else _c
 LIMIT = int(os.environ.get("ANALIZA_LIMIT", "300"))
 
 client = TelegramClient("sesiune_telegram", API_ID, API_HASH)

@@ -1,13 +1,16 @@
 # Setup copiator semnale pe VPS Windows - Python portabil (fara instalator, fara elevare).
 $ErrorActionPreference = "Stop"
 
-Write-Host "==== 1/5 Descarc Python portabil 3.12 ====" -ForegroundColor Cyan
-$zip = "$env:TEMP\pyembed.zip"
-Invoke-WebRequest "https://www.python.org/ftp/python/3.12.8/python-3.12.8-embed-amd64.zip" -OutFile $zip
+Write-Host "==== 1/5 Python portabil 3.12 ====" -ForegroundColor Cyan
 $pydir = "$env:USERPROFILE\python312"
-if (Test-Path $pydir) { Remove-Item $pydir -Recurse -Force }
-Expand-Archive $zip -DestinationPath $pydir -Force
 $python = "$pydir\python.exe"
+if (Test-Path $python) {
+  Write-Host "Python deja instalat, sar peste descarcare."
+} else {
+  $zip = "$env:TEMP\pyembed.zip"
+  Invoke-WebRequest "https://www.python.org/ftp/python/3.12.8/python-3.12.8-embed-amd64.zip" -OutFile $zip
+  Expand-Archive $zip -DestinationPath $pydir -Force
+}
 
 Write-Host "==== 2/5 Pregatesc Python pentru pip ====" -ForegroundColor Cyan
 # fac Python-ul portabil sa vada pachetele instalate cu pip
