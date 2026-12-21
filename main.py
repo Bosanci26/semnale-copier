@@ -12,6 +12,7 @@ Setarile vin din .env (vezi .env.example). CHEILE NU se scriu in cod.
 import os
 import sys
 import time
+import base64
 import logging
 import asyncio
 
@@ -75,6 +76,18 @@ def e_duplicat(sig):
     return False
 
 
+async def _imagine(msg):
+    """Daca mesajul are poza, o descarca si o da ca base64 pentru AI (vede imaginea)."""
+    if not getattr(msg, "photo", None):
+        return None
+    try:
+        raw = await client.download_media(msg, bytes)
+        return base64.b64encode(raw).decode()
+    except Exception as e:
+        log.warning("nu am putut descarca poza: %s", e)
+        return None
+
+
 _last_ai_alert = 0
 
 
@@ -97,11 +110,12 @@ async def alerta_ai_jos():
 @client.on(events.NewMessage(chats=CANALE if CANALE else None))
 async def on_message(event):
     text = event.message.message or ""
-    if not text.strip():
+    img = await _imagine(event.message)
+    if not text.strip() and not img:
         return
 
-    # 1) AI citeste ca un om; daca lipseste cheia sau da eroare, cad pe reguli
-    sig = read_best(text)
+    # 1) AI citeste ca un om (text SI poza); daca pica, cad pe reguli (doar text)
+    sig = read_best(text, image_b64=img)
     ai_jos = sig is None
     if sig is None:
         sig = parse_signal(text)
@@ -139,16 +153,17 @@ async def on_message(event):
         log.exception("eroare la executie: %s", e)
 
 
-async def previzualizare(n=15):
-    """La pornire, citeste ultimele mesaje si arata ce a inteles - FARA sa execute."""
+async def previzualizare(n=25):
+    """La pornire, citeste ultimele mesaje (text SI poze) si arata ce a inteles - FARA sa execute."""
     log.info("--- Previzualizare ultimele %d mesaje (NU execut, doar arat ce citesc) ---", n)
     gasite = 0
     for ch in CANALE:
         async for m in client.iter_messages(ch, limit=n):
             text = m.message or ""
-            if not text.strip():
+            img = await _imagine(m)
+            if not text.strip() and not img:
                 continue
-            sig = read_best(text)
+            sig = read_best(text, image_b64=img)
             if sig is None:
                 sig = parse_signal(text)
             if sig and sig.get("is_management"):

@@ -100,12 +100,19 @@ def _to_result(d, raw):
     return r
 
 
-def read_with_ai(text, timeout=20, model=None):
+def read_with_ai(text, timeout=20, model=None, image_b64=None):
     key = _api_key()
     if not key:
         return None
     chat_url = _chat_url()
     model = model or _default_model()
+    if image_b64:
+        user_content = [
+            {"type": "text", "text": (text or "Extract the trading signal from this chart image.")},
+            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{image_b64}"}},
+        ]
+    else:
+        user_content = text
     body = json.dumps({
         "model": model,
         "temperature": 0,
@@ -113,7 +120,7 @@ def read_with_ai(text, timeout=20, model=None):
         "response_format": {"type": "json_object"},
         "messages": [
             {"role": "system", "content": SYSTEM},
-            {"role": "user", "content": text},
+            {"role": "user", "content": user_content},
         ],
     }).encode()
     req = urllib.request.Request(
@@ -157,12 +164,12 @@ def _same_trade(a, b):
     return k(a) == k(b)
 
 
-def read_best(text, timeout=20):
-    """Citeste cu modelele din MODELS. Daca primele doua sunt de acord -> sigur.
-    Daca nu -> marcheaza needs_review (nu se executa automat)."""
+def read_best(text, timeout=20, image_b64=None):
+    """Citeste cu modelele din MODELS (text si/sau poza). Daca primele doua sunt de
+    acord -> sigur. Daca nu -> marcheaza needs_review (nu se executa automat)."""
     results = []
     for m in _models():
-        r = read_with_ai(text, timeout=timeout, model=m)
+        r = read_with_ai(text, timeout=timeout, model=m, image_b64=image_b64)
         if r:
             r["model_used"] = m
             results.append(r)
