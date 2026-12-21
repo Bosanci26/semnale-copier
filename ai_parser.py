@@ -32,10 +32,11 @@ MODEL = os.environ.get("AI_MODEL", "qwen/qwen3.8-27b")
 
 
 def _api_key():
-    # ordinea: OpenRouter, OpenAI, Groq
-    return (os.environ.get("OPENROUTER_API_KEY")
-            or os.environ.get("OPENAI_API_KEY")
-            or os.environ.get("GROQ_API_KEY"))
+    # ordinea: OpenRouter, OpenAI, Groq. .strip() scoate spatii/\r invizibile din .env
+    k = (os.environ.get("OPENROUTER_API_KEY")
+         or os.environ.get("OPENAI_API_KEY")
+         or os.environ.get("GROQ_API_KEY"))
+    return k.strip() if k else k
 
 
 SYSTEM = (
