@@ -1,14 +1,27 @@
-# Setup copiator semnale pe VPS Windows - face tot singur.
+# Setup copiator semnale pe VPS Windows - Python portabil (fara instalator, fara elevare).
 $ErrorActionPreference = "Stop"
-Write-Host "==== 1/4 Instalez Python 3.12 ====" -ForegroundColor Cyan
-$py = "$env:TEMP\py.exe"
-Invoke-WebRequest "https://www.python.org/ftp/python/3.12.8/python-3.12.8-amd64.exe" -OutFile $py
-Unblock-File $py   # scoate blocajul SmartScreen (fisier de pe internet)
-Start-Process $py -ArgumentList "/quiet InstallAllUsers=0 PrependPath=1 Include_pip=1 SimpleInstall=1" -Wait
-$python = "$env:LOCALAPPDATA\Programs\Python\Python312\python.exe"
-if (-not (Test-Path $python)) { $python = "python" }
 
-Write-Host "==== 2/4 Descarc codul copiatorului ====" -ForegroundColor Cyan
+Write-Host "==== 1/5 Descarc Python portabil 3.12 ====" -ForegroundColor Cyan
+$zip = "$env:TEMP\pyembed.zip"
+Invoke-WebRequest "https://www.python.org/ftp/python/3.12.8/python-3.12.8-embed-amd64.zip" -OutFile $zip
+$pydir = "$env:USERPROFILE\python312"
+if (Test-Path $pydir) { Remove-Item $pydir -Recurse -Force }
+Expand-Archive $zip -DestinationPath $pydir -Force
+$python = "$pydir\python.exe"
+
+Write-Host "==== 2/5 Pregatesc Python pentru pip ====" -ForegroundColor Cyan
+# fac Python-ul portabil sa vada pachetele instalate cu pip
+$pth = (Get-ChildItem "$pydir\python*._pth" | Select-Object -First 1).FullName
+@"
+python312.zip
+.
+Lib\site-packages
+import site
+"@ | Set-Content -Encoding ASCII $pth
+Invoke-WebRequest "https://bootstrap.pypa.io/get-pip.py" -OutFile "$env:TEMP\get-pip.py"
+& $python "$env:TEMP\get-pip.py" --no-warn-script-location
+
+Write-Host "==== 3/5 Descarc codul copiatorului ====" -ForegroundColor Cyan
 $dest = "$env:USERPROFILE\semnale-copier"
 Invoke-WebRequest "https://github.com/Bosanci26/semnale-copier/archive/refs/heads/main.zip" -OutFile "$env:TEMP\copier.zip"
 if (Test-Path "$env:TEMP\copier_x") { Remove-Item "$env:TEMP\copier_x" -Recurse -Force }
@@ -16,20 +29,22 @@ Expand-Archive "$env:TEMP\copier.zip" -DestinationPath "$env:TEMP\copier_x" -For
 New-Item -ItemType Directory -Force -Path $dest | Out-Null
 Copy-Item "$env:TEMP\copier_x\semnale-copier-main\*" $dest -Recurse -Force
 
-Write-Host "==== 3/4 Instalez bibliotecile Python ====" -ForegroundColor Cyan
-& $python -m pip install --upgrade pip
-& $python -m pip install -r "$dest\requirements.txt"
+Write-Host "==== 4/5 Instalez bibliotecile Python ====" -ForegroundColor Cyan
+& $python -m pip install -r "$dest\requirements.txt" --no-warn-script-location
 
-Write-Host "==== 4/4 Descarc MetaTrader 5 (RoboForex) pe Desktop ====" -ForegroundColor Cyan
-try {
-  Invoke-WebRequest "https://download.mql5.com/cdn/web/roboforex.ltd/mt5/roboforex5setup.exe" -OutFile "$env:USERPROFILE\Desktop\mt5setup.exe"
-  Unblock-File "$env:USERPROFILE\Desktop\mt5setup.exe"
-  Write-Host "MT5 descarcat pe Desktop: mt5setup.exe"
-} catch {
-  Write-Host "Nu am putut descarca MT5 automat - il iei de pe site-ul RoboForex (butonul Download terminal)." -ForegroundColor Yellow
+Write-Host "==== 5/5 Descarc MetaTrader 5 pe Desktop ====" -ForegroundColor Cyan
+$ok = $false
+foreach ($u in @(
+  "https://download.mql5.com/cdn/web/roboforex.ltd/mt5/roboforex5setup.exe",
+  "https://download.mql5.com/cdn/web/metaquotes.software.corp/mt5/mt5setup.exe"
+)) {
+  try { Invoke-WebRequest $u -OutFile "$env:USERPROFILE\Desktop\mt5setup.exe"; Unblock-File "$env:USERPROFILE\Desktop\mt5setup.exe"; $ok = $true; break } catch {}
 }
+if ($ok) { Write-Host "MT5 descarcat pe Desktop: mt5setup.exe" -ForegroundColor Green }
+else { Write-Host "MT5 nu s-a descarcat - il iei de pe site-ul RoboForex." -ForegroundColor Yellow }
 
 Write-Host ""
 Write-Host "================ GATA SETUP ================" -ForegroundColor Green
-Write-Host "Codul e in: $dest"
-Write-Host "Urmeaza: ruleaza mt5setup.exe de pe Desktop, logheaza-te pe contul demo RoboForex, apoi spune-i lui Claude."
+Write-Host "Cod: $dest"
+Write-Host "Python portabil: $python"
+Write-Host "Urmeaza: ruleaza mt5setup.exe de pe Desktop, logheaza-te pe demo, apoi spune-i lui Claude."
