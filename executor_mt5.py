@@ -49,8 +49,38 @@ class Executor:
         log.info("Conectat la MT5: cont %s, sold %.2f %s", acc.login, acc.balance, acc.currency)
         return True
 
+    # nume alternative frecvente pentru indici/aur la brokeri
+    _ALIAS = {
+        "US30": ["US30Cash", "US30.cash", "DJI30", "DJ30", "USA30", "WS30", "DOW", "US30m"],
+        "US100": ["NAS100", "NAS100Cash", "USTEC", "USTEC100", "NDX100", "US100Cash"],
+        "NAS100": ["NAS100Cash", "USTEC", "US100", "NDX100"],
+        "US500": ["US500Cash", "SPX500", "SP500", "US500m"],
+        "UK100": ["UK100Cash", "FTSE100", "UK100m"],
+        "GER40": ["GER40Cash", "DE40", "DAX40", "GER30", "DE30"],
+        "XAUUSD": ["GOLD", "XAUUSDm", "XAUUSD.r"],
+    }
+
     def _broker_symbol(self, symbol):
-        return symbol + self.suffix
+        base = symbol + self.suffix
+        if self.dry or mt5 is None:
+            return base
+        if mt5.symbol_select(base, True):
+            return base
+        # incearca variante cunoscute
+        for v in [symbol] + self._ALIAS.get(symbol, []):
+            if mt5.symbol_select(v, True):
+                log.info("Simbol %s gasit la broker ca %s", symbol, v)
+                return v
+        # cauta in toata lista brokerului dupa potrivire
+        try:
+            for s in mt5.symbols_get():
+                if symbol.lower() in s.name.lower():
+                    if mt5.symbol_select(s.name, True):
+                        log.info("Simbol %s gasit la broker ca %s (cautare)", symbol, s.name)
+                        return s.name
+        except Exception:
+            pass
+        return base  # va esua la select in execute, dar e logat
 
     def _pip_size(self, bsymbol):
         """Marimea unui 'pip'. La 5/3 zecimale, 1 pip = 10 puncte; altfel 1 punct."""
