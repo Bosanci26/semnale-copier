@@ -13,6 +13,7 @@ import ssl
 import json
 import logging
 import urllib.request
+import urllib.error
 
 try:
     import certifi
@@ -119,6 +120,14 @@ def read_with_ai(text, timeout=20, model=None):
         content = data["choices"][0]["message"]["content"]
         parsed = json.loads(content)
         return _to_result(parsed, text)
+    except urllib.error.HTTPError as e:
+        try:
+            body = e.read().decode("utf-8", "ignore")[:400]
+        except Exception:
+            body = "(fara corp)"
+        log.warning("AI HTTP %s de la %s | model=%s | raspuns: %s",
+                    e.code, CHAT_URL, model or MODEL, body)
+        return None
     except Exception as e:
         log.warning("AI a esuat (%s) - cad pe regulile fixe.", e)
         return None
