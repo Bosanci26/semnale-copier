@@ -1,0 +1,122 @@
+"""
+Copiatorul de semnale - programul principal.
+Asculta un canal Telegram (cu contul tau, userbot) si, la fiecare mesaj nou,
+analizeaza semnalul si il executa in MT5 (sau doar il arata, in DRY_RUN).
+
+Porneste:  python3 main.py
+Prima data cere codul de logare Telegram (de pe telefonul tau) - o singura data.
+
+Setarile vin din .env (vezi .env.example). CHEILE NU se scriu in cod.
+"""
+
+import os
+import time
+import logging
+import asyncio
+
+from dotenv import load_dotenv
+from telethon import TelegramClient, events
+
+from parser import parse_signal, is_tradeable, signature
+from ai_parser import read_best
+from executor_mt5 import Executor
+
+load_dotenv()
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    handlers=[logging.StreamHandler(),
+              logging.FileHandler("semnale.log", encoding="utf-8")],
+)
+log = logging.getLogger("main")
+
+API_ID = int(os.environ["TG_API_ID"])
+API_HASH = os.environ["TG_API_HASH"]
+# canalul: @username, link, sau id numeric. Mai multe separate prin virgula.
+CANALE = [c.strip() for c in os.environ.get("TG_CHANNELS", "").split(",") if c.strip()]
+
+CFG = {
+    "DRY_RUN": os.environ.get("DRY_RUN", "true").lower() != "false",
+    "MT5_LOGIN": os.environ.get("MT5_LOGIN"),
+    "MT5_PASSWORD": os.environ.get("MT5_PASSWORD"),
+    "MT5_SERVER": os.environ.get("MT5_SERVER", "RoboForex-Demo"),
+    "SYMBOL_SUFFIX": os.environ.get("SYMBOL_SUFFIX", ""),
+    "RISK_PERCENT": os.environ.get("RISK_PERCENT", "0.5"),
+    "FIXED_LOT": os.environ.get("FIXED_LOT") or None,
+    "MAX_LOT": os.environ.get("MAX_LOT", "1.0"),
+    "MAGIC": os.environ.get("MAGIC", "777001"),
+}
+
+executor = Executor(CFG)
+client = TelegramClient("sesiune_telegram", API_ID, API_HASH)
+
+# --- protectie la dubluri (acelasi semnal postat/forwardat de 2 ori) ---
+DEDUP_MIN = float(os.environ.get("DEDUP_MINUTES", "30"))
+_vazute = {}  # signature -> timestamp
+
+
+def e_duplicat(sig):
+    now = time.time()
+    # curatam cele vechi
+    for k in [k for k, t in _vazute.items() if now - t > DEDUP_MIN * 60]:
+        _vazute.pop(k, None)
+    key = signature(sig)
+    if key in _vazute:
+        return True
+    _vazute[key] = now
+    return False
+
+
+@client.on(events.NewMessage(chats=CANALE if CANALE else None))
+async def on_message(event):
+    text = event.message.message or ""
+    if not text.strip():
+        return
+
+    # 1) AI citeste ca un om; daca lipseste cheia sau da eroare, cad pe reguli
+    sig = read_best(text)
+    if sig is None:
+        sig = parse_signal(text)
+
+    # mesaj de gestionare (close half / SL pe BE / closed) - deocamdata doar il notam
+    if sig.get("is_management"):
+        log.info("MESAJ DE GESTIONARE (nu deschide ordin nou): %s", text.strip()[:120])
+        return
+    if sig.get("is_signal") is False:
+        return
+    if not sig.get("symbol") and not sig.get("side"):
+        return  # nu e semnal, il ignoram in liniste
+
+    log.info("MESAJ NOU pe %s:\n%s", getattr(event.chat, "username", event.chat_id), text.strip())
+    log.info("citit cu: %s", sig.get("source", "reguli"))
+    log.info("ANALIZAT: %s %s %s entry=%s SL=%s TP=%s",
+             sig["side"], sig["symbol"], sig["order_type"], sig["entry"], sig["sl"], sig["tps"])
+    if sig["warnings"]:
+        log.warning("avertismente: %s", "; ".join(sig["warnings"]))
+    if not is_tradeable(sig):
+        log.warning("NU se executa (lipsesc date / directie pe dos: symbol/side/SL/TP).")
+        return
+    if sig.get("needs_review"):
+        log.warning("VERIFICA MANUAL: modelele nu-s de acord - nu execut automat.")
+        return
+    if e_duplicat(sig):
+        log.info("DUPLICAT (acelasi semnal vazut recent) - nu-l execut din nou.")
+        return
+    try:
+        executor.execute(sig)
+    except Exception as e:
+        log.exception("eroare la executie: %s", e)
+
+
+def main():
+    executor.connect()
+    log.info("Pornit. DRY_RUN=%s. Ascult canalele: %s",
+             CFG["DRY_RUN"], CANALE or "(toate)")
+    log.info("Prima data va cere codul de logare Telegram (de pe telefonul tau).")
+    client.start()
+    client.run_until_disconnected()
+
+
+if __name__ == "__main__":
+    main()
