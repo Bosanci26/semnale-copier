@@ -75,6 +75,25 @@ def e_duplicat(sig):
     return False
 
 
+_last_ai_alert = 0
+
+
+async def alerta_ai_jos():
+    """Trimite un mesaj la tine (Saved Messages) cand AI-ul nu raspunde. Max o data la 10 min."""
+    global _last_ai_alert
+    now = time.time()
+    if now - _last_ai_alert < 600:
+        return
+    _last_ai_alert = now
+    try:
+        await client.send_message(
+            "me",
+            "⚠️ Copiator semnale: AI-ul NU raspunde (cheie/credit/net). "
+            "Am citit semnalul cu regulile de rezerva. Verifica OpenRouter.")
+    except Exception as e:
+        log.warning("nu am putut trimite alerta: %s", e)
+
+
 @client.on(events.NewMessage(chats=CANALE if CANALE else None))
 async def on_message(event):
     text = event.message.message or ""
@@ -83,6 +102,7 @@ async def on_message(event):
 
     # 1) AI citeste ca un om; daca lipseste cheia sau da eroare, cad pe reguli
     sig = read_best(text)
+    ai_jos = sig is None
     if sig is None:
         sig = parse_signal(text)
 
@@ -104,6 +124,9 @@ async def on_message(event):
     if not is_tradeable(sig):
         log.warning("NU se executa (lipsesc date / directie pe dos: symbol/side/SL/TP).")
         return
+    if ai_jos:
+        log.warning("AI jos - citit cu regulile de rezerva. Te anunt pe Telegram.")
+        await alerta_ai_jos()
     if sig.get("needs_review"):
         log.warning("VERIFICA MANUAL: modelele nu-s de acord - nu execut automat.")
         return
