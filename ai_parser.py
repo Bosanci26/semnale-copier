@@ -9,9 +9,16 @@ si parser.is_tradeable - AI-ul doar CITESTE, regulile pazesc.
 """
 
 import os
+import ssl
 import json
 import logging
 import urllib.request
+
+try:
+    import certifi
+    _SSL_CTX = ssl.create_default_context(cafile=certifi.where())
+except Exception:
+    _SSL_CTX = ssl.create_default_context()
 
 from parser import sides_consistent  # refolosim validarea
 
@@ -106,7 +113,7 @@ def read_with_ai(text, timeout=20, model=None):
         },
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with urllib.request.urlopen(req, timeout=timeout, context=_SSL_CTX) as resp:
             data = json.loads(resp.read())
         content = data["choices"][0]["message"]["content"]
         parsed = json.loads(content)
