@@ -1,5 +1,6 @@
 # Setup copiator semnale pe VPS Windows - Python portabil (fara instalator, fara elevare).
 $ErrorActionPreference = "Stop"
+$ProgressPreference = "SilentlyContinue"   # fara bare de progres zgomotoase
 
 Write-Host "==== 1/5 Python portabil 3.12 ====" -ForegroundColor Cyan
 $pydir = "$env:USERPROFILE\python312"
@@ -22,8 +23,8 @@ Lib\site-packages
 import site
 "@ | Set-Content -Encoding ASCII $pth
 Invoke-WebRequest "https://bootstrap.pypa.io/get-pip.py" -OutFile "$env:TEMP\get-pip.py"
-& $python "$env:TEMP\get-pip.py" --no-warn-script-location
-& $python -m pip install setuptools wheel --no-warn-script-location
+& $python "$env:TEMP\get-pip.py" -q --no-warn-script-location *> $null
+& $python -m pip install setuptools wheel -q --no-warn-script-location *> $null
 
 Write-Host "==== 3/5 Descarc codul copiatorului ====" -ForegroundColor Cyan
 $dest = "$env:USERPROFILE\semnale-copier"
@@ -34,18 +35,18 @@ New-Item -ItemType Directory -Force -Path $dest | Out-Null
 Copy-Item "$env:TEMP\copier_x\semnale-copier-main\*" $dest -Recurse -Force
 
 Write-Host "==== 4/5 Instalez bibliotecile Python ====" -ForegroundColor Cyan
-& $python -m pip install -r "$dest\requirements.txt" --no-warn-script-location
+& $python -m pip install -r "$dest\requirements.txt" -q --no-warn-script-location
 
-Write-Host "==== 5/5 Descarc MetaTrader 5 pe Desktop ====" -ForegroundColor Cyan
-$ok = $false
-foreach ($u in @(
+Write-Host "==== 5/5 MetaTrader 5 ====" -ForegroundColor Cyan
+$ok = Test-Path "$env:USERPROFILE\Desktop\mt5setup.exe"
+if ($ok) { Write-Host "MT5 deja descarcat, sar peste." }
+if (-not $ok) { foreach ($u in @(
   "https://download.mql5.com/cdn/web/roboforex.ltd/mt5/roboforex5setup.exe",
   "https://download.mql5.com/cdn/web/metaquotes.software.corp/mt5/mt5setup.exe"
 )) {
   try { Invoke-WebRequest $u -OutFile "$env:USERPROFILE\Desktop\mt5setup.exe"; Unblock-File "$env:USERPROFILE\Desktop\mt5setup.exe"; $ok = $true; break } catch {}
-}
-if ($ok) { Write-Host "MT5 descarcat pe Desktop: mt5setup.exe" -ForegroundColor Green }
-else { Write-Host "MT5 nu s-a descarcat - il iei de pe site-ul RoboForex." -ForegroundColor Yellow }
+} }
+if (-not $ok) { Write-Host "MT5 nu s-a descarcat - il iei de pe site-ul RoboForex." -ForegroundColor Yellow }
 
 Write-Host ""
 Write-Host "================ GATA SETUP ================" -ForegroundColor Green
