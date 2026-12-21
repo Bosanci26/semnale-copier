@@ -20,6 +20,7 @@ import site
 "@ | Set-Content -Encoding ASCII $pth
 Invoke-WebRequest "https://bootstrap.pypa.io/get-pip.py" -OutFile "$env:TEMP\get-pip.py"
 & $python "$env:TEMP\get-pip.py" --no-warn-script-location
+& $python -m pip install setuptools wheel --no-warn-script-location
 
 Write-Host "==== 3/5 Descarc codul copiatorului ====" -ForegroundColor Cyan
 $dest = "$env:USERPROFILE\semnale-copier"
