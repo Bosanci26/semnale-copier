@@ -25,7 +25,7 @@ from parser import parse_signal, is_tradeable, signature
 from ai_parser import read_best
 from executor_mt5 import Executor
 
-load_dotenv(os.path.join(HERE, ".env"))
+load_dotenv(os.path.join(HERE, ".env"), override=True)
 
 logging.basicConfig(
     level=logging.INFO,
