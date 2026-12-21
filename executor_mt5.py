@@ -24,7 +24,9 @@ class Executor:
         self.cfg = cfg
         self.dry = cfg.get("DRY_RUN", True)
         self.suffix = cfg.get("SYMBOL_SUFFIX", "")  # ex ".r" la unele conturi RoboForex
-        self.risk_pct = float(cfg.get("RISK_PERCENT", 0.5))   # % din cont pe semnal
+        # risc intre MIN si MAX; AI alege unde in interval, dupa cat de riscant e semnalul
+        self.risk_min = float(cfg.get("RISK_MIN", cfg.get("RISK_PERCENT", 3)))
+        self.risk_max = float(cfg.get("RISK_MAX", self.risk_min))
         self.fixed_lot = cfg.get("FIXED_LOT")                  # daca e setat, ignora riscul
         self.max_lot = float(cfg.get("MAX_LOT", 1.0))
         self.connected = False
@@ -59,8 +61,17 @@ class Executor:
             return 0.0001
         return info.point * (10 if info.digits in (3, 5) else 1)
 
+    def _risk_pct(self, sig):
+        """AI alege riscul in intervalul [min, max] dupa cat de riscant e semnalul."""
+        r = (sig.get("risk") or "").lower()
+        if r == "low":
+            return self.risk_max          # setup curat -> risc mai mare
+        if r == "high":
+            return self.risk_min          # riscant -> risc mai mic (mai prudent)
+        return round((self.risk_min + self.risk_max) / 2, 2)  # medium/necunoscut -> mijloc
+
     # -- marimea lotului din risc --
-    def _lot_for(self, bsymbol, entry_price, sl_price):
+    def _lot_for(self, bsymbol, entry_price, sl_price, risk_pct):
         if self.fixed_lot:
             return min(float(self.fixed_lot), self.max_lot)
         if self.dry or mt5 is None:
@@ -69,7 +80,7 @@ class Executor:
         acc = mt5.account_info()
         if not info or not acc:
             return 0.01
-        risk_money = acc.balance * self.risk_pct / 100.0
+        risk_money = acc.balance * risk_pct / 100.0
         dist = abs(entry_price - sl_price)
         if dist <= 0:
             return info.volume_min
@@ -123,8 +134,10 @@ class Executor:
                 log.error("REFUZ: SL/TP pe partea gresita fata de pret (%s). Semnal SARIT.", ref)
                 return {"error": "SL/TP pe dos"}
 
+        rp = self._risk_pct(sig)
+        log.info("Risc ales: %.1f%% (semnal evaluat ca risc=%s)", rp, sig.get("risk") or "necunoscut")
         n = max(1, len(tps))
-        total_lot = self._lot_for(bsymbol, ref or 0, sl or 0)
+        total_lot = self._lot_for(bsymbol, ref or 0, sl or 0, rp)
         per = max(0.01, round(total_lot / n, 2)) if total_lot else 0.01
 
         plan = []

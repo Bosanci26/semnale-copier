@@ -43,7 +43,10 @@ SYSTEM = (
     "XAUUSD/EURUSD), side('BUY' or 'SELL'), order_type('MARKET' if "
     "'now'/market else 'LIMIT' or 'STOP'), entry(number or null), entry_low(number or null), "
     "entry_high(number or null), sl(number price or null), sl_pips(number or null if SL given "
-    "as pips), tps(array of numbers, skip 'open'/'running'), note(short string). "
+    "as pips), tps(array of numbers, skip 'open'/'running'), note(short string), "
+    "risk('low'|'medium'|'high' - how risky/uncertain THIS trade looks: 'high' if "
+    "counter-trend, very wide SL, vague/partial entry, or the author expresses caution "
+    "or doubt; 'low' if a clean, clear, confident setup; else 'medium'). "
     "If not a trade signal, is_signal=false. Use null when unknown. Output JSON only, no prose."
 )
 
@@ -66,6 +69,7 @@ def _to_result(d, raw):
         "is_management": bool(d.get("is_management")),
         "is_signal": bool(d.get("is_signal")),
         "note": d.get("note"),
+        "risk": (str(d.get("risk")).lower() if d.get("risk") else None),
         "warnings": [],
         "source": "ai",
         "raw": raw,
