@@ -7,10 +7,11 @@ import os
 from dotenv import load_dotenv
 from telethon import TelegramClient
 
-load_dotenv()
+HERE = os.path.dirname(os.path.abspath(__file__))
+load_dotenv(os.path.join(HERE, ".env"))
 API_ID = int(os.environ["TG_API_ID"])
 API_HASH = os.environ["TG_API_HASH"]
-client = TelegramClient("sesiune_telegram", API_ID, API_HASH)
+client = TelegramClient(os.path.join(HERE, "sesiune_telegram"), API_ID, API_HASH)
 
 
 async def main():

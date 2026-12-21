@@ -10,9 +10,13 @@ Setarile vin din .env (vezi .env.example). CHEILE NU se scriu in cod.
 """
 
 import os
+import sys
 import time
 import logging
 import asyncio
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
 
 from dotenv import load_dotenv
 from telethon import TelegramClient, events
@@ -21,13 +25,13 @@ from parser import parse_signal, is_tradeable, signature
 from ai_parser import read_best
 from executor_mt5 import Executor
 
-load_dotenv()
+load_dotenv(os.path.join(HERE, ".env"))
 
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     handlers=[logging.StreamHandler(),
-              logging.FileHandler("semnale.log", encoding="utf-8")],
+              logging.FileHandler(os.path.join(HERE, "semnale.log"), encoding="utf-8")],
 )
 log = logging.getLogger("main")
 
@@ -52,7 +56,7 @@ CFG = {
 }
 
 executor = Executor(CFG)
-client = TelegramClient("sesiune_telegram", API_ID, API_HASH)
+client = TelegramClient(os.path.join(HERE, "sesiune_telegram"), API_ID, API_HASH)
 
 # --- protectie la dubluri (acelasi semnal postat/forwardat de 2 ori) ---
 DEDUP_MIN = float(os.environ.get("DEDUP_MINUTES", "30"))
