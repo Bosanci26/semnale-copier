@@ -26,10 +26,18 @@ from parser import sides_consistent  # refolosim validarea
 log = logging.getLogger("ai_parser")
 
 # Provider flexibil (OpenAI-compatibil): OpenRouter / OpenAI / Groq.
-# Pentru "cel mai bun model" -> OpenRouter cu un model de top (vezi .env.example).
-BASE_URL = os.environ.get("AI_BASE_URL", "https://api.groq.com/openai/v1").rstrip("/")
-CHAT_URL = BASE_URL + "/chat/completions"
-MODEL = os.environ.get("AI_MODEL", "qwen/qwen3.8-27b")
+# ATENTIE: citim TOT din os.environ la MOMENTUL apelului, nu la import,
+# ca sa prindem valorile din .env (altfel ramanem pe valorile default gresit).
+_DEFAULT_BASE = "https://api.groq.com/openai/v1"
+_DEFAULT_MODELS = "anthropic/claude-sonnet-5.5,openai/gpt-5.1"
+
+
+def _chat_url():
+    return os.environ.get("AI_BASE_URL", _DEFAULT_BASE).rstrip("/") + "/chat/completions"
+
+
+def _default_model():
+    return os.environ.get("AI_MODEL") or os.environ.get("AI_MODELS", _DEFAULT_MODELS).split(",")[0].strip()
 
 
 def _api_key():
@@ -96,8 +104,10 @@ def read_with_ai(text, timeout=20, model=None):
     key = _api_key()
     if not key:
         return None
+    chat_url = _chat_url()
+    model = model or _default_model()
     body = json.dumps({
-        "model": model or MODEL,
+        "model": model,
         "temperature": 0,
         "max_tokens": 1024,
         "response_format": {"type": "json_object"},
@@ -107,7 +117,7 @@ def read_with_ai(text, timeout=20, model=None):
         ],
     }).encode()
     req = urllib.request.Request(
-        CHAT_URL, data=body,
+        chat_url, data=body,
         headers={
             "Authorization": f"Bearer {key}",
             "Content-Type": "application/json",
@@ -126,7 +136,7 @@ def read_with_ai(text, timeout=20, model=None):
         except Exception:
             body = "(fara corp)"
         log.warning("AI HTTP %s de la %s | model=%s | raspuns: %s",
-                    e.code, CHAT_URL, model or MODEL, body)
+                    e.code, chat_url, model, body)
         return None
     except Exception as e:
         log.warning("AI a esuat (%s) - cad pe regulile fixe.", e)
@@ -134,11 +144,9 @@ def read_with_ai(text, timeout=20, model=None):
 
 
 # --- citire cu DOUA modele bune (se verifica unul pe altul) ---
-# fara Gemini. Modelele exacte le confirm din lista live OpenRouter cand e cheia.
-MODELS = [m.strip() for m in os.environ.get(
-    "AI_MODELS",
-    "anthropic/claude-3.7-sonnet,deepseek/deepseek-chat-v3"
-).split(",") if m.strip()]
+# fara Gemini. Modelele le citim din .env la momentul apelului (nu la import).
+def _models():
+    return [m.strip() for m in os.environ.get("AI_MODELS", _DEFAULT_MODELS).split(",") if m.strip()]
 
 
 def _same_trade(a, b):
@@ -153,7 +161,7 @@ def read_best(text, timeout=20):
     """Citeste cu modelele din MODELS. Daca primele doua sunt de acord -> sigur.
     Daca nu -> marcheaza needs_review (nu se executa automat)."""
     results = []
-    for m in MODELS:
+    for m in _models():
         r = read_with_ai(text, timeout=timeout, model=m)
         if r:
             r["model_used"] = m
