@@ -37,6 +37,12 @@ Copy-Item "$env:TEMP\copier_x\semnale-copier-main\*" $dest -Recurse -Force
 Write-Host "==== 4/5 Instalez bibliotecile Python ====" -ForegroundColor Cyan
 & $python -m pip install -r "$dest\requirements.txt" -q --no-warn-script-location
 
+# gpt-5.1 citea gresit graficele -> gpt-5.5 (in .env-ul existent)
+if (Test-Path "$dest\.env") {
+  $c = [IO.File]::ReadAllText("$dest\.env")
+  if ($c.Contains("openai/gpt-5.1")) { [IO.File]::WriteAllText("$dest\.env", $c.Replace("openai/gpt-5.1", "openai/gpt-5.5")); Write-Host "Model schimbat: gpt-5.5" }
+}
+
 # cheia Groq (transcrierea video-urilor) - o cere o singura data
 $envf = "$dest\.env"
 if ((Test-Path $envf) -and -not (Select-String -Path $envf -Pattern '^GROQ_API_KEY=\S' -Quiet)) {

@@ -23,7 +23,7 @@ sys.path.insert(0, HERE)
 from dotenv import load_dotenv
 from telethon import TelegramClient, events
 
-from parser import parse_signal, is_tradeable, signature
+from parser import parse_signal, is_tradeable
 from ai_parser import read_best
 from executor_mt5 import Executor
 from planuri import Planuri
@@ -70,19 +70,30 @@ client = TelegramClient(os.path.join(HERE, "sesiune_telegram"), API_ID, API_HASH
 
 # --- protectie la dubluri (acelasi semnal postat/forwardat de 2 ori) ---
 DEDUP_MIN = float(os.environ.get("DEDUP_MINUTES", "30"))
-_vazute = {}  # signature -> timestamp
+_vazute = []   # (cand, semnal) - executate recent
 
 
 def e_duplicat(sig):
+    """Aceeasi pereche + directie + SL apropiat in ultimele DEDUP_MIN minute (poza, apoi textul ei)."""
     now = time.time()
-    # curatam cele vechi
-    for k in [k for k, t in _vazute.items() if now - t > DEDUP_MIN * 60]:
-        _vazute.pop(k, None)
-    key = signature(sig)
-    if key in _vazute:
-        return True
-    _vazute[key] = now
+    _vazute[:] = [(t, s) for t, s in _vazute if now - t <= DEDUP_MIN * 60]
+    for _, s in _vazute:
+        if (s["symbol"], s["side"]) != (sig["symbol"], sig["side"]):
+            continue
+        a, b = s.get("sl"), sig.get("sl")
+        if a is None or b is None:
+            return True
+        baza = s["entry"] if s.get("entry") is not None else s["tps"][0]
+        if abs(a - b) <= 0.25 * abs(baza - a):
+            return True
+    _vazute.append((now, sig))
     return False
+
+
+# Mentorul trimite des poza si apoi textul (sau invers): tin minte ultimele mesaje.
+LEGA_MIN = float(os.environ.get("LEGA_MINUTE") or 10)
+_context = []   # {"t", "text", "img"}
+_rand = asyncio.Lock()   # un mesaj odata, in ordine
 
 
 async def _imagine(msg):
@@ -125,7 +136,11 @@ async def proceseaza_video(msg):
         await anunta(f"⚠️ Nu am putut analiza video-ul de pe War Zone: {e}")
         return
     log.info("TRANSCRIERE:\n%s", r["transcriere"])
-    linii = [f"🎥 Analiza video: {msg.message or ''}", r["rezumat"], ""]
+    await raporteaza(f"🎥 Analiza video: {msg.message or ''}", r, noi)
+
+
+async def raporteaza(titlu, r, noi):
+    linii = [titlu, r["rezumat"], ""]
     for p in noi:
         ce = (p["stare"] if p["stare"] != "asteapta" else
               f"intru singur, risc {planuri.risc:g}%" if p["auto"] else f"doar alerta ({p['motiv']})")
@@ -173,57 +188,92 @@ async def alerta_ai_jos():
         log.warning("nu am putut trimite alerta: %s", e)
 
 
+async def citeste(text, imgs):
+    """(semnal, ai_jos)"""
+    sig = await asyncio.to_thread(read_best, text, image_b64=imgs or None)
+    return (sig, False) if sig is not None else (parse_signal(text), True)
+
+
+def descrie(sig):
+    return (f"{sig['side']} {sig['symbol']} {sig['order_type']} intrare {sig['entry'] or 'acum'} | "
+            f"SL {sig['sl'] or sig.get('sl_pips')} | TP {', '.join(f'{t:g}' for t in sig['tps'])}")
+
+
 @client.on(events.NewMessage(chats=CANALE if CANALE else None))
 async def on_message(event):
     if _e_video(event.message):
         await proceseaza_video(event.message)
         return
-    text = event.message.message or ""
-    img = await _imagine(event.message)
-    if not text.strip() and not img:
+    async with _rand:
+        await proceseaza_mesaj(event.message)
+
+
+async def proceseaza_mesaj(msg):
+    text = (msg.message or "").strip()
+    img = await _imagine(msg)
+    if not text and not img:
         return
+    now = time.time()
+    _context[:] = [c for c in _context if now - c["t"] <= LEGA_MIN * 60][-3:]
+    inainte = list(_context)
+    _context.append({"t": now, "text": text, "img": img})
+    log.info("MESAJ NOU%s: %s", " (cu poza)" if img else "", text[:300])
 
-    # 1) AI citeste ca un om (text SI poza); daca pica, cad pe reguli (doar text)
-    sig = await asyncio.to_thread(read_best, text, image_b64=img)
-    ai_jos = sig is None
-    if sig is None:
-        sig = parse_signal(text)
-
-    # mesaj de gestionare (close half / SL pe BE / closed) - deocamdata doar il notam
+    # 1) mesajul singur; 2) daca nu e complet, impreuna cu cele de dinainte (poza + textul ei)
+    sig, ai_jos = await citeste(text, [img] if img else [])
     if sig.get("is_management"):
-        log.info("MESAJ DE GESTIONARE (nu deschide ordin nou): %s", text.strip()[:120])
+        log.info("GESTIONARE / rezultat, nu deschid nimic.")
+        _context.clear()
         return
-    if sig.get("is_signal") is False:
-        return
-    if not sig.get("symbol") and not sig.get("side"):
-        return  # nu e semnal, il ignoram in liniste
+    tot_text, tot_img = text, [img] if img else []
+    if inainte and (not is_tradeable(sig) or sig.get("needs_review")):
+        tot_text = "\n---\n".join(c["text"] or "(photo)" for c in inainte + [_context[-1]])
+        tot_img = [c["img"] for c in inainte + [_context[-1]] if c["img"]]
+        s2, jos2 = await citeste(tot_text, tot_img)
+        if is_tradeable(s2) and not s2.get("is_management"):
+            sig, ai_jos = s2, jos2
+            log.info("Am legat mesajul de cele %d dinainte.", len(inainte))
 
-    log.info("MESAJ NOU pe %s:\n%s", getattr(event.chat, "username", event.chat_id), text.strip())
-    log.info("citit cu: %s", sig.get("source", "reguli"))
-    log.info("ANALIZAT: %s %s %s entry=%s SL=%s TP=%s",
-             sig["side"], sig["symbol"], sig["order_type"], sig["entry"], sig["sl"], sig["tps"])
-    if sig["warnings"]:
-        log.warning("avertismente: %s", "; ".join(sig["warnings"]))
-    if not is_tradeable(sig):
-        log.warning("NU se executa (lipsesc date / directie pe dos: symbol/side/SL/TP).")
+    if not is_tradeable(sig) or sig.get("is_signal") is False:
+        # nu e semnal de executat, dar poza poate arata ce ASTEAPTA el
+        if tot_img:
+            await analizeaza_poza(msg, tot_text, tot_img)
         return
     if ai_jos:
-        log.warning("AI jos - citit cu regulile de rezerva. Te anunt pe Telegram.")
         await alerta_ai_jos()
     if sig.get("needs_review"):
-        log.warning("VERIFICA MANUAL: modelele nu-s de acord - nu execut automat.")
+        await anunta(f"🔎 Semnal citit DIFERIT de cele doua modele, nu intru: {descrie(sig)}. Uita-te tu pe grup.")
         return
     if e_duplicat(sig):
-        log.info("DUPLICAT (acelasi semnal vazut recent) - nu-l execut din nou.")
+        log.info("DUPLICAT - nu intru din nou.")
         return
+    _context.clear()
     if planuri.anuleaza(sig["symbol"], "inlocuit de semnal scris"):
-        log.info("Planul din video pe %s cade: am semnal scris.", sig["symbol"])
+        log.info("Planul din analiza pe %s cade: am semnal.", sig["symbol"])
     try:
         r = executor.execute(sig)
-        if r.get("error"):
-            await anunta(f"⚠️ Semnal {sig['side']} {sig['symbol']} NEexecutat: {r['error']}")
     except Exception as e:
-        log.exception("eroare la executie: %s", e)
+        log.exception("eroare la executie")
+        r = {"error": str(e)}
+    ordine = r.get("orders") or []
+    bune = [o for o in ordine if o.get("ok") or r.get("dry_run")]
+    if not bune:
+        motiv = r.get("error") or "; ".join(str(o.get("mesaj")) for o in ordine)
+        await anunta(f"⚠️ NU am intrat: {descrie(sig)}\nMotiv: {motiv}")
+    else:
+        await anunta(f"✅ {'(simulare) ' if r.get('dry_run') else ''}{descrie(sig)}\n"
+                     + "\n".join(f"   {o['lot']} lot -> TP {o['tp']:g}" for o in bune)
+                     + (f"\n⚠️ {len(ordine) - len(bune)} ordine respinse" if len(bune) < len(ordine) else ""))
+
+
+async def analizeaza_poza(msg, text, imgs):
+    try:
+        r = await asyncio.to_thread(video_plan.analizeaza_poze, text, imgs)
+    except Exception as e:
+        await anunta(f"⚠️ Nu am putut analiza poza: {e}")
+        return
+    if r["planuri"]:
+        await raporteaza("🖼 Analiza din poza", r, planuri.adauga(r["planuri"], msg.id, msg.date.timestamp()))
 
 
 async def previzualizare(n=25):

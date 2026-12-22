@@ -39,7 +39,8 @@ SISTEM = (
     "he neither says it nor clearly marks it as entry, stop or target. A level he merely mentions is "
     "not a plan. Trades already taken, already finished, or targets already reached are NOT plans. "
     "needs_confirmation=true if he wants to see something first (rejection, candle close, structure "
-    "break, 'vedem acolo', 'asteptam confirmare'). If there is no plan, plans=[]."
+    "break, 'vedem acolo', 'asteptam confirmare'). If there is no plan, plans=[]. "
+    "Input may also be chart photos with text instead of a video: same rules. " + ai_parser.DESEN
 )
 
 
@@ -184,6 +185,20 @@ def combina(liste):
     return rezultat
 
 
+def _amandoua(intrebare, imagini):
+    with ThreadPoolExecutor(2) as ex:
+        r = [x for x in ex.map(lambda m: _intreaba(m, intrebare, imagini), ai_parser._models()[:2]) if x]
+    if not r:
+        raise RuntimeError("niciun model AI nu a raspuns")
+    return r
+
+
+def analizeaza_poze(text, poze):
+    """Poza cu analiza (si textul ei): ce asteapta, unde are SL si TP desenate."""
+    r = _amandoua(f"Chart photos posted by the mentor. Messages:\n{text or '-'}", list(enumerate(poze)))
+    return {"rezumat": str(r[0].get("summary") or ""), "planuri": combina([x.get("plans") or [] for x in r])}
+
+
 def analizeaza(cale, descriere=""):
     """-> {"rezumat", "transcriere", "planuri"}. Blocheaza (ruleaza-l in to_thread)."""
     with tempfile.TemporaryDirectory() as folder:
@@ -191,10 +206,6 @@ def analizeaza(cale, descriere=""):
             ft, fc = ex.submit(transcrie, cale, folder), ex.submit(cadre, cale, folder)
             text, imagini = ft.result(), fc.result()
         intrebare = f"Caption: {descriere or '-'}\n\nTranscript:\n{text or '(no speech)'}"
-        modele = ai_parser._models()[:2]
-        with ThreadPoolExecutor(2) as ex:
-            r = [x for x in ex.map(lambda m: _intreaba(m, intrebare, imagini), modele) if x]
-    if not r:
-        raise RuntimeError("niciun model nu a putut citi video-ul")
+        r = _amandoua(intrebare, imagini)
     return {"rezumat": str(r[0].get("summary") or ""), "transcriere": text,
             "planuri": combina([x.get("plans") or [] for x in r])}

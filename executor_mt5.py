@@ -92,13 +92,12 @@ class Executor:
         return info.point * (10 if info.digits in (3, 5) else 1)
 
     def _risk_pct(self, sig):
-        """AI alege riscul in intervalul [min, max] dupa cat de riscant e semnalul."""
-        r = (sig.get("risk") or "").lower()
-        if r == "low":
-            return self.risk_max          # setup curat -> risc mai mare
-        if r == "high":
-            return self.risk_min          # riscant -> risc mai mic (mai prudent)
-        return round((self.risk_min + self.risk_max) / 2, 2)  # medium/necunoscut -> mijloc
+        """1 TP = min (3%), 2-3 TP = mijloc (4%), 4+ TP = max (5%), impartit egal pe TP-uri:
+        la 5 TP-uri fiecare inchide cate 1%. Semnal riscant = mereu min."""
+        n = len(sig.get("tps") or [])
+        if (sig.get("risk") or "").lower() == "high" or n <= 1:
+            return self.risk_min
+        return self.risk_max if n >= 4 else round((self.risk_min + self.risk_max) / 2, 2)
 
     # -- marimea lotului din risc --
     def _pierdere_pe_lot(self, bsymbol, side, entry, sl):
@@ -237,4 +236,5 @@ class Executor:
         ok = r is not None and r.retcode in (mt5.TRADE_RETCODE_DONE, mt5.TRADE_RETCODE_PLACED)
         log.info("ordin #%d %s: %s", p["idx"], "OK" if ok else "ESEC",
                  getattr(r, "comment", r))
-        return {"idx": p["idx"], "ok": bool(ok), "retcode": getattr(r, "retcode", None)}
+        return {"idx": p["idx"], "ok": bool(ok), "retcode": getattr(r, "retcode", None),
+                "ticket": getattr(r, "order", None), "lot": p["lot"], "tp": p["tp"], "mesaj": getattr(r, "comment", None)}

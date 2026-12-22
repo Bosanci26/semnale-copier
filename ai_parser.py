@@ -30,7 +30,7 @@ log = logging.getLogger("ai_parser")
 # ATENTIE: citim TOT din os.environ la MOMENTUL apelului, nu la import,
 # ca sa prindem valorile din .env (altfel ramanem pe valorile default gresit).
 _DEFAULT_BASE = "https://api.groq.com/openai/v1"
-_DEFAULT_MODELS = "anthropic/claude-sonnet-5.5,openai/gpt-5.1"
+_DEFAULT_MODELS = "anthropic/claude-sonnet-5.5,openai/gpt-5.5"
 
 
 def _chat_url():
@@ -49,6 +49,15 @@ def _api_key():
     return k.strip() if k else k
 
 
+DESEN = (
+    "How to read his TradingView drawings: position tool = two stacked boxes; the border between them is "
+    "the ENTRY, the far edge of the red/pink box is the STOP LOSS, the far edge of the green/teal/blue box "
+    "is the TAKE PROFIT (green below entry = SELL, green above = BUY). Labels like 'Target 1' or '$$$' on a "
+    "line are targets. A drawn path shows what he expects next. Convert each drawn edge to a price using "
+    "the price axis, interpolating carefully between axis labels. If you cannot tie a drawing to a price, "
+    "use null. "
+)
+
 SYSTEM = (
     "You read Forex/crypto/metal trading signals from a Telegram channel and output "
     "ONLY strict JSON. Understand ANY wording, typos, emojis, ranges, pips. "
@@ -65,6 +74,11 @@ SYSTEM = (
     "risk('low'|'medium'|'high' - how risky/uncertain THIS trade looks: 'high' if "
     "counter-trend, very wide SL, vague/partial entry, or the author expresses caution "
     "or doubt; 'low' if a clean, clear, confident setup; else 'medium'). "
+    "You may get several consecutive messages (a chart photo and then its text): combine them into ONE "
+    "trade. If he wants to see something first (confirmation, rejection, candle close, 'vedem ce face', "
+    "'asteptam confirmare'), is_signal=false. A post that only says a target was hit or shows a result is NOT a signal. "
+    "If he waits for price to come to a level, order_type is LIMIT or STOP, never MARKET. "
+    + DESEN +
     "If not a trade signal, is_signal=false. Use null when unknown. Output JSON only, no prose."
 )
 
@@ -92,6 +106,8 @@ def _to_result(d, raw):
         "source": "ai",
         "raw": raw,
     }
+    if r["entry"] is None and zone:
+        r["entry"] = (zone[0] + zone[1]) / 2
     if r["symbol"]:
         r["symbol"] = str(r["symbol"]).upper().replace("/", "")
     if r["side"]:
@@ -108,10 +124,9 @@ def read_with_ai(text, timeout=20, model=None, image_b64=None):
     chat_url = _chat_url()
     model = model or _default_model()
     if image_b64:
-        user_content = [
-            {"type": "text", "text": (text or "Extract the trading signal from this chart image.")},
-            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{image_b64}"}},
-        ]
+        poze = image_b64 if isinstance(image_b64, list) else [image_b64]
+        user_content = [{"type": "text", "text": text or "Extract the trading signal from this chart image."}]
+        user_content += [{"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{x}"}} for x in poze]
     else:
         user_content = text
     body = json.dumps({
@@ -158,14 +173,23 @@ def _models():
 
 
 def _same_trade(a, b):
-    def k(r):
-        sl = round(r["sl"], 5) if r.get("sl") is not None else r.get("sl_pips")
-        tps = tuple(round(t, 5) for t in sorted(r.get("tps") or []))
-        return (r.get("symbol"), r.get("side"), r.get("order_type"), sl, tps)
-    return k(a) == k(b)
+    """Acelasi trade? Cifrele citite de pe desen difera putin: tolerez 10% din distanta pana la SL."""
+    if any(a.get(k) != b.get(k) for k in ("symbol", "side", "order_type")):
+        return False
+    if a.get("sl") is None or b.get("sl") is None:
+        return a.get("sl") == b.get("sl") and a.get("sl_pips") == b.get("sl_pips") and a["tps"] == b["tps"]
+    ea, eb = a.get("entry"), b.get("entry")
+    baza = ea if ea is not None else (a["tps"][0] if a["tps"] else None)
+    if baza is None or len(a["tps"]) != len(b["tps"]):
+        return False
+    tol = 0.10 * abs(baza - a["sl"])
+    if a["order_type"] != "MARKET" and (ea is None or eb is None or abs(ea - eb) > tol):
+        return False
+    return abs(a["sl"] - b["sl"]) <= tol and all(
+        abs(x - y) <= 2 * tol for x, y in zip(sorted(a["tps"]), sorted(b["tps"])))
 
 
-def read_best(text, timeout=20, image_b64=None):
+def read_best(text, timeout=45, image_b64=None):
     """Citeste cu modelele din MODELS (text si/sau poza). Daca primele doua sunt de
     acord -> sigur. Daca nu -> marcheaza needs_review (nu se executa automat)."""
     results = []
