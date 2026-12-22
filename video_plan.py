@@ -4,7 +4,7 @@ apoi doua modele extrag PLANURILE ("daca pretul ajunge la X, intram, SL Y, TP Z"
 
 Un plan se poate executa automat doar daca:
   - amandoua modelele au gasit acelasi plan (pereche, directie, zona, SL apropiate);
-  - are zona de intrare, SL si cel putin un TP, toate pe partea corecta;
+  - are zona de intrare si cel putin un TP (daca el nu da SL, se pune dupa ultimul high/low);
   - autorul NU cere confirmare inainte de intrare.
 Restul raman "doar alerta": primesti mesaj cand pretul ajunge acolo, dar nu intra.
 """
@@ -33,10 +33,17 @@ SISTEM = (
     '"symbol": like XAUUSD/NZDJPY, "side": "BUY"|"SELL", '
     '"zone_low": number|null, "zone_high": number|null (entry zone), '
     '"sl": number|null, "tps": [numbers], '
+    '"swing": number|null, "tf": "M15"|"H1"|"H4"|"D1"|null, '
     '"needs_confirmation": bool, "confirmation": string|null, '
     '"entry_basis": "spoken"|"chart"|"both", "quote": his exact words for the entry condition}], '
     '"ideas": [{"symbol": str, "side": "BUY"|"SELL", "now": bool (he is ready to trade it at the current price), '
-    '"waits_for": short Romanian without diacritics or null, "sl": number|null, "tps": [numbers]}]}. '
+    '"waits_for": short Romanian without diacritics or null, "sl": number|null, "tps": [numbers], '
+    '"swing": number|null, "tf": "M15"|"H1"|"H4"|"D1"|null}]}. '
+    "sl = the stop HE gives (spoken, or the far edge of the red box of his position tool). "
+    "swing = when he gives no stop: price of the last important swing low (BUY) or swing high (SELL) of the "
+    "structure he describes, wick included, e.g. the tip of the V-shape / the liquidity sweep; read it on the "
+    "chart. Reading the swing is measuring, not inventing: whenever that instrument's chart is visible you MUST "
+    "give swing (your best reading of the axis) and tf (written next to the symbol, e.g. 4H). "
     "ideas = trades he wants from now on but WITHOUT a clear entry zone (those with a zone go in plans). "
     "Rules: read prices from the chart's price axis and labels; NEVER invent a number: use null when "
     "he neither says it nor clearly marks it as entry, stop or target. A level he merely mentions is "
@@ -145,31 +152,65 @@ def curata(p):
     return {"symbol": {"GOLD": "XAUUSD"}.get(sym, sym), "side": side, "lo": min(lo, hi), "hi": max(lo, hi),
             "sl": _numar(p.get("sl")), "tps": [float(t) for t in p.get("tps") or [] if _numar(t) is not None],
             "confirmare": bool(p.get("needs_confirmation")), "ce_confirmare": p.get("confirmation"),
-            "citat": str(p.get("quote") or "")[:300]}
+            "citat": str(p.get("quote") or "")[:300],
+            "swing": _numar(p.get("swing")), "tf": p.get("tf")}
 
 
 def complet(p):
-    if p["sl"] is None or not p["tps"]:
+    """Are zona si TP-uri pe partea corecta. SL-ul poate lipsi: se pune dupa swing la intrare."""
+    if not p["tps"]:
         return False
     if p["side"] == "BUY":
-        return p["sl"] < p["lo"] and min(p["tps"]) > p["hi"]
-    return p["sl"] > p["hi"] and max(p["tps"]) < p["lo"]
+        return min(p["tps"]) > p["hi"] and (p["sl"] is None or p["sl"] < p["lo"])
+    return max(p["tps"]) < p["lo"] and (p["sl"] is None or p["sl"] > p["hi"])
 
 
-def idei(brut):
-    """Directii pe care le vrea, dar fara zona clara: doar pentru anunt, nu se tranzactioneaza."""
+def _apropiate(a, b, tol=0.0015):
+    return a is not None and b is not None and abs(a - b) <= tol * abs(a)
+
+
+def _swing_comun(a, b):
+    """Swing-ul e doar un indiciu: il potrivesc oricum pe lumanarea reala din MT5."""
+    x, y = a["swing"], b["swing"]
+    if x is None or y is None:
+        return x if x is not None else y
+    return (x + y) / 2 if _apropiate(x, y, 0.004) else None
+
+
+def _ideile(brut):
     out = []
     for i in brut or []:
         sym, side = re.sub(r"[^A-Z0-9]", "", str(i.get("symbol") or "").upper()), str(i.get("side") or "").upper()
         if sym and side in ("BUY", "SELL"):
-            out.append({"symbol": sym, "side": side, "acum": bool(i.get("now")), "asteapta": i.get("waits_for"),
-                        "sl": _numar(i.get("sl")), "tps": [float(t) for t in i.get("tps") or [] if _numar(t) is not None]})
+            out.append({"symbol": {"GOLD": "XAUUSD"}.get(sym, sym), "side": side, "acum": bool(i.get("now")),
+                        "asteapta": i.get("waits_for"), "sl": _numar(i.get("sl")), "swing": _numar(i.get("swing")),
+                        "tf": i.get("tf"), "tps": [float(t) for t in i.get("tps") or [] if _numar(t) is not None]})
+    return out
+
+
+def idei(raspunsuri):
+    """Trade-uri pe care le vrea fara zona clara. auto=True: amandoua modelele spun ca intra ACUM,
+    pe aceeasi pereche si directie, cu aceleasi targeturi."""
+    l = [_ideile(r.get("ideas")) for r in raspunsuri]
+    out = []
+    for a in l[0]:
+        b = next((x for x in (l[1] if len(l) > 1 else []) if (x["symbol"], x["side"]) == (a["symbol"], a["side"])), None)
+        tps = [t for t in a["tps"] if b and any(_apropiate(t, u) for u in b["tps"])]
+        a["motiv"] = ("doar un model a inteles asa" if not b else
+                      f"el asteapta: {a['asteapta'] or b['asteapta'] or 'nu e clar ce'}" if not (a["acum"] and b["acum"]) else
+                      "nu a dat target clar" if not tps else None)
+        a["auto"] = a["motiv"] is None
+        if b:
+            a["swing"], a["tps"] = _swing_comun(a, b), tps or a["tps"]
+            a["sl"] = a["sl"] if _apropiate(a["sl"], b["sl"]) else None
+        out.append(a)
     return out
 
 
 def text_idee(i):
-    return (f"{i['side']} {i['symbol']} | " + ("vrea sa intre ACUM" if i["acum"] else f"asteapta: {i['asteapta'] or '?'}")
-            + f" | TP {', '.join(f'{t:g}' for t in i['tps']) or '?'} | SL {i['sl'] or 'NU a spus'}")
+    return (f"{i['side']} {i['symbol']} | " + ("intra ACUM" if i["acum"] else f"asteapta: {i['asteapta'] or '?'}")
+            + f" | TP {', '.join(f'{t:g}' for t in i['tps']) or '?'} | SL "
+            + (f"{i['sl']:g}" if i["sl"] else f"dupa swing {i['swing']:g}" if i["swing"] else "dupa ultimul swing"))
 
 
 def _seamana(a, b):
@@ -194,8 +235,11 @@ def combina(liste):
             folosite.add(per)
             p["confirmare"] = p["confirmare"] or q["confirmare"]
             p["ce_confirmare"] = p["ce_confirmare"] or q["ce_confirmare"]
+            p["swing"] = _swing_comun(p, q)
+            if p["sl"] is None or q["sl"] is None:
+                p["sl"] = None   # nu l-au vazut amandoua: il punem dupa swing
         motiv = ("doar un model a gasit planul" if not q else
-                 "nu are SL si TP clare" if not (complet(p) and complet(q)) else
+                 "nu are TP clar" if not (complet(p) and complet(q)) else
                  f"cere confirmare: {p['ce_confirmare'] or 'nespecificat'}" if p["confirmare"] else None)
         rezultat.append(dict(p, auto=motiv is None, motiv=motiv))
     for i, q in enumerate(liste[1] if len(liste) > 1 else []):
@@ -215,7 +259,7 @@ def _amandoua(intrebare, imagini):
 def analizeaza_poze(text, poze):
     """Poza cu analiza (si textul ei): ce asteapta, unde are SL si TP desenate."""
     r = _amandoua(f"Chart photos posted by the mentor. Messages:\n{text or '-'}", list(enumerate(poze)))
-    return {"rezumat": str(r[0].get("summary") or ""), "idei": idei(r[0].get("ideas")), "planuri": combina([x.get("plans") or [] for x in r])}
+    return {"rezumat": str(r[0].get("summary") or ""), "idei": idei(r), "planuri": combina([x.get("plans") or [] for x in r])}
 
 
 def analizeaza(cale, descriere=""):
@@ -227,4 +271,4 @@ def analizeaza(cale, descriere=""):
         intrebare = f"Caption: {descriere or '-'}\n\nTranscript:\n{text or '(no speech)'}"
         r = _amandoua(intrebare, imagini)
     return {"rezumat": str(r[0].get("summary") or ""), "transcriere": text,
-            "idei": idei(r[0].get("ideas")), "planuri": combina([x.get("plans") or [] for x in r])}
+            "idei": idei(r), "planuri": combina([x.get("plans") or [] for x in r])}

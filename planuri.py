@@ -19,7 +19,7 @@ FISIER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "planuri.json"
 
 
 class Planuri:
-    def __init__(self, executor, risc=3.0, zile=3.0, permite_real=False, fisier=FISIER):
+    def __init__(self, executor, risc=3.0, zile=3.0, permite_real=True, fisier=FISIER):
         self.ex, self.risc, self.zile, self.permite_real, self.fisier = executor, risc, zile, permite_real, fisier
         self.date = {"planuri": [], "video": []}
         if os.path.exists(fisier):
@@ -133,12 +133,41 @@ class Planuri:
             return f"🔔 Pretul a ajuns in zona din video: {nume} (acum {pret:g}).\nNU am intrat: {p['motiv']}.\n„{p['citat']}”"
         if not self.permite_real and mt5.account_info().trade_mode != mt5.ACCOUNT_TRADE_MODE_DEMO:
             return f"🔔 {nume}: zona atinsa, dar NU intru din video pe cont real (VIDEO_REAL=false)."
-        if mt5.positions_get(symbol=p["broker"]):
-            return f"🔔 {nume}: zona atinsa, dar ai deja pozitie deschisa pe {p['symbol']}, nu mai adaug."
+        ok, text = self._intra(p, pret)
+        return text if ok else f"⚠️ {nume}: zona atinsa, dar nu am intrat: {text}"
+
+    def _intra(self, p, pret):
+        """Intrare la piata. Fara SL de la el: dupa ultimul high/low."""
+        bs, de_unde = p["broker"], "de la el"
+        if mt5.positions_get(symbol=bs):
+            return False, f"ai deja pozitie deschisa pe {p['symbol']}"
+        sl = p["sl"]
+        if sl is None:
+            sl, de_unde = self.ex.sl_din_swing(bs, p["side"], p.get("tf"), p.get("swing"))
+            if sl is None:
+                return False, de_unde
+        s = 1 if p["side"] == "BUY" else -1
+        tps = [t for t in p["tps"] if s * (t - pret) > 0 and abs(t / pret - 1) < 0.15]
+        if not tps:
+            return False, "pretul a trecut deja de targeturi"
         r = self.ex.execute({"symbol": p["symbol"], "side": p["side"], "order_type": "MARKET", "entry": None,
-                             "sl": p["sl"], "sl_pips": None, "tps": p["tps"], "risk": "video"}, risk_pct=self.risc)
+                             "sl": sl, "sl_pips": None, "tps": tps, "risk": "video"}, risk_pct=self.risc)
         ok = [o for o in r.get("orders", []) if o.get("ok")]
         if not ok:
-            return f"⚠️ {nume}: zona atinsa, dar intrarea NU a reusit ({r.get('error') or r.get('orders')})."
-        return (f"✅ Am intrat din video: {p['side']} {p['symbol']} la ~{pret:g}, SL {p['sl']:g}, "
-                f"TP {', '.join(f'{x:g}' for x in p['tps'])}, {len(ok)} ordine, risc max {self.risc:g}%.")
+            return False, str(r.get("error") or [o.get("mesaj") for o in r.get("orders", [])])
+        return True, (f"✅ Am intrat: {p['side']} {p['symbol']} la ~{pret:g}\n   SL {sl:g} ({de_unde})\n"
+                      + "\n".join(f"   {o['lot']} lot -> TP {o['tp']:g}" for o in ok) + f"\n   risc max {self.risc:g}%")
+
+    def intra_acum(self, idee, postat, max_min=30):
+        """El intra ACUM (fara zona). Nu intru dintr-o analiza veche, citita la repornire."""
+        if self.ex.dry or mt5 is None:
+            return False, "simulare"
+        if time.time() - postat > max_min * 60:
+            return False, f"analiza e mai veche de {max_min} minute"
+        if not self.permite_real and mt5.account_info().trade_mode != mt5.ACCOUNT_TRADE_MODE_DEMO:
+            return False, "VIDEO_REAL=false pe cont real"
+        p = dict(idee, broker=self.ex._broker_symbol(idee["symbol"]))
+        t = self._tick(p["broker"])
+        if not t:
+            return False, f"nu am pret pentru {p['symbol']}"
+        return self._intra(p, t.ask if p["side"] == "BUY" else t.bid)

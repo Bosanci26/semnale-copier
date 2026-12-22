@@ -135,6 +135,40 @@ class Executor:
         maxim = math.floor(info.volume_max / pas + 1e-9)
         return [round(min(baza + (1 if i < rest else 0), maxim) * pas, 4) for i in range(k)]
 
+    # -- SL dupa structura, cand mentorul nu il da --
+    def sl_din_swing(self, bsymbol, side, tf=None, indiciu=None):
+        """SL putin dincolo de ultimul low (BUY) / high (SELL), cu tot cu fitil.
+        indiciu = swing-ul vazut de AI pe graficul lui; il potrivesc pe lumanarea reala din MT5.
+        Intoarce (sl, explicatie) sau (None, motiv)."""
+        nume = {"M15": "M15", "H1": "H1", "1H": "H1", "H2": "H2", "H4": "H4", "4H": "H4", "D1": "D1"}.get(str(tf).upper(), "H1")
+        bare = mt5.copy_rates_from_pos(bsymbol, getattr(mt5, "TIMEFRAME_" + nume), 0, 150)
+        tick = mt5.symbol_info_tick(bsymbol)
+        if bare is None or len(bare) < 20 or not tick:
+            return None, "nu am lumanari din MT5"
+        s = 1 if side == "BUY" else -1             # la SELL oglindesc preturile
+        ext = [s * float(b["low"] if s == 1 else b["high"]) for b in bare]
+        pret = s * float(tick.bid if s == 1 else tick.ask)
+
+        def pivoti(k):   # minime locale nesparte de atunci, sub pret; cel mai nou primul
+            return [ext[i] for i in range(len(ext) - 1 - k, k - 1, -1)
+                    if ext[i] == min(ext[i - k:i + k + 1]) and ext[i] <= min(ext[i:]) and ext[i] < pret]
+        ales = None
+        if indiciu is not None:
+            aproape = [x for x in pivoti(2) if abs(x - s * indiciu) <= 0.003 * abs(indiciu)]
+            ales = min(aproape, key=lambda x: abs(x - s * indiciu)) if aproape else None
+        cum = "vazut pe graficul lui"
+        if ales is None:
+            piv = pivoti(3)
+            if not piv:
+                return None, f"nu gasesc un {'low' if s == 1 else 'high'} valabil pe {nume}"
+            ales, cum = piv[0], "ultimul din MT5"
+        info = mt5.symbol_info(bsymbol)
+        spread = float(tick.ask - tick.bid)
+        # masurat pe trade-urile lui reale: ~4 pips dincolo de swing, 2-4$ la aur
+        marja = 3.0 if "XAU" in bsymbol or "GOLD" in bsymbol else 0.0004 * abs(ales)
+        sl = s * ales - s * max(marja, 2 * spread)
+        return round(sl, info.digits), f"{'low' if s == 1 else 'high'} {s * ales:g} pe {nume}, {cum}"
+
     # -- executie --
     def execute(self, sig, risk_pct=None):
         """sig = rezultatul din parser.parse_signal. Pune cate un ordin pe fiecare TP.

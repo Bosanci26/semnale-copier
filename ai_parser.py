@@ -201,6 +201,16 @@ def read_best(text, timeout=45, image_b64=None):
         if r:
             r["model_used"] = m
             results.append(r)
+    if 0 < len(results) < len(modele):   # unul n-a raspuns: mai incerc o data, fara verificare nu intru
+        lipsa = [m for m, r in zip(modele, raspunsuri) if not r]
+        for m in lipsa:
+            r = read_with_ai(text, timeout=timeout, model=m, image_b64=image_b64)
+            if r:
+                r["model_used"] = m
+                results.append(r)
+        if len(results) < 2:
+            results[0]["needs_review"] = True
+            results[0]["warnings"].append("a raspuns un singur model")
     if not results:
         return None
     main = results[0]

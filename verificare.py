@@ -101,6 +101,14 @@ def progres():
     return f
 
 
+def sl_calculat(i):
+    if i["sl"] is not None:
+        return "SL-ul lui"
+    ex = Executor(dict(os.environ, DRY_RUN=False))
+    sl, d = ex.sl_din_swing(ex._broker_symbol(i["symbol"]), i["side"], i["tf"], i["swing"])
+    return f"daca ar intra acum, SL {sl} ({d})" if sl else f"SL: {d}"
+
+
 async def grup():
     canal = os.environ["TG_CHANNELS"].split(",")[0].strip()
     canal = int(canal) if canal.lstrip("-").isdigit() else canal
@@ -130,7 +138,8 @@ async def grup():
             nota(True, f"citit in {time.time() - t0:.0f}s")
             scrie("  REZUMAT: " + r["rezumat"])
             for i in r["idei"]:
-                scrie("  IDEE: " + video_plan.text_idee(i))
+                scrie("  IDEE: " + video_plan.text_idee(i) + "\n        -> "
+                      + ("INTRA; " + sl_calculat(i) if i["auto"] else "doar anunt: " + i["motiv"]))
             for p in r["planuri"]:
                 scrie(f"  PLAN: {p['side']} {p['symbol']} zona {p['lo']:g}-{p['hi']:g} SL {p['sl']} TP {p['tps']} -> "
                       + ("intra singur" if p["auto"] else f"doar alerta: {p['motiv']}"))
@@ -157,7 +166,8 @@ async def grup():
                 continue
             scrie("  ANALIZA: " + r["rezumat"])
             for i in r["idei"]:
-                scrie("  IDEE: " + video_plan.text_idee(i))
+                scrie("  IDEE: " + video_plan.text_idee(i) + "\n        -> "
+                      + ("INTRA; " + sl_calculat(i) if i["auto"] else "doar anunt: " + i["motiv"]))
             for p in r["planuri"]:
                 scrie(f"  PLAN: {p['side']} {p['symbol']} zona {p['lo']:g}-{p['hi']:g} SL {p['sl']} TP {p['tps']} -> "
                       + ("intra singur" if p["auto"] else f"doar alerta: {p['motiv']}"))

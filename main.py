@@ -10,6 +10,7 @@ Setarile vin din .env (vezi .env.example). CHEILE NU se scriu in cod.
 """
 
 import os
+import re
 import sys
 import time
 import base64
@@ -65,7 +66,7 @@ executor = Executor(CFG)
 planuri = Planuri(executor,
                   risc=float(os.environ.get("RISK_VIDEO") or 3),
                   zile=float(os.environ.get("VIDEO_ZILE") or 3),
-                  permite_real=os.environ.get("VIDEO_REAL", "false").lower() == "true")
+                  permite_real=os.environ.get("VIDEO_REAL", "true").lower() == "true")
 client = TelegramClient(os.path.join(HERE, "sesiune_telegram"), API_ID, API_HASH)
 
 # --- protectie la dubluri (acelasi semnal postat/forwardat de 2 ori) ---
@@ -136,18 +137,24 @@ async def proceseaza_video(msg):
         await anunta(f"⚠️ Nu am putut analiza video-ul de pe War Zone: {e}")
         return
     log.info("TRANSCRIERE:\n%s", r["transcriere"])
-    await raporteaza(f"🎥 Analiza video: {msg.message or ''}", r, noi)
+    await raporteaza(f"🎥 Analiza video: {msg.message or ''}", r, noi, msg)
 
 
-async def raporteaza(titlu, r, noi):
+async def raporteaza(titlu, r, noi, msg):
     linii = [titlu, r["rezumat"], ""]
     for p in noi:
         ce = (p["stare"] if p["stare"] != "asteapta" else
               f"intru singur, risc {planuri.risc:g}%" if p["auto"] else f"doar alerta ({p['motiv']})")
-        linii.append(f"• {p['side']} {p['symbol']} zona {p['lo']:g}-{p['hi']:g} | SL {p['sl'] or '?'} | "
+        linii.append(f"• {p['side']} {p['symbol']} zona {p['lo']:g}-{p['hi']:g} | SL {p['sl'] or 'dupa ultimul swing'} | "
                      f"TP {', '.join(f'{t:g}' for t in p['tps']) or '?'}\n   -> {ce}")
     for i in r["idei"]:
-        linii.append(f"💡 {video_plan.text_idee(i)}\n   -> nu intru singur (fara zona clara), hotarasti tu")
+        if i["auto"] and i["symbol"] not in {p["symbol"] for p in noi}:
+            ok, ce = planuri.intra_acum(i, msg.date.timestamp())
+            if ok:   # textul/poza lui de dupa, pe acelasi trade, sa nu intre a doua oara
+                _vazute.append((time.time(), {"symbol": i["symbol"], "side": i["side"], "sl": None}))
+            linii.append(f"💡 {video_plan.text_idee(i)}\n{ce if ok else '   -> NU am intrat: ' + ce}")
+        else:
+            linii.append(f"💡 {video_plan.text_idee(i)}\n   -> doar anunt: {i['motiv'] or 'are plan cu zona mai sus'}")
     if not noi and not r["idei"]:
         linii.append("Niciun plan de intrare.")
     await anunta("\n".join(linii))
@@ -225,23 +232,29 @@ async def proceseaza_mesaj(msg):
 
     # 1) mesajul singur; 2) daca nu e complet, impreuna cu cele de dinainte (poza + textul ei)
     sig, ai_jos = await citeste(text, [img] if img else [])
-    if sig.get("is_management"):
+    tot_text, tot_img = text, [img] if img else []
+    gest = sig.get("is_management")
+    # "SL 86.10" trimis separat, dupa poza: completeaza semnalul de dinainte, nu e gestionare
+    completare = re.search(r"\b(SL|TP|STOP|TARGET|INTRARE|ENTRY)\b[^\n]*\d{2}", text, re.I)
+    if inainte and (completare or not gest) and (not is_tradeable(sig) or sig.get("needs_review")):
+        lt = "\n---\n".join(c["text"] or "(photo)" for c in inainte + [_context[-1]])
+        li = [c["img"] for c in inainte + [_context[-1]] if c["img"]]
+        s2, jos2 = await citeste(lt, li)
+        if not s2.get("is_management"):
+            tot_text, tot_img = lt, li
+            if is_tradeable(s2) or gest:
+                sig, ai_jos, gest = s2, jos2, False
+                log.info("Am legat mesajul de cele %d dinainte.", len(inainte))
+    if gest:
         log.info("GESTIONARE / rezultat, nu deschid nimic.")
         _context.clear()
         return
-    tot_text, tot_img = text, [img] if img else []
-    if inainte and (not is_tradeable(sig) or sig.get("needs_review")):
-        tot_text = "\n---\n".join(c["text"] or "(photo)" for c in inainte + [_context[-1]])
-        tot_img = [c["img"] for c in inainte + [_context[-1]] if c["img"]]
-        s2, jos2 = await citeste(tot_text, tot_img)
-        if is_tradeable(s2) and not s2.get("is_management"):
-            sig, ai_jos = s2, jos2
-            log.info("Am legat mesajul de cele %d dinainte.", len(inainte))
 
     if not is_tradeable(sig) or sig.get("is_signal") is False:
         # nu e semnal de executat, dar poza poate arata ce ASTEAPTA el
-        if tot_img:
-            await analizeaza_poza(msg, tot_text, tot_img)
+        fara_sl = sig.get("symbol") and sig.get("side") and sig.get("sl") is None and sig.get("is_signal")
+        if tot_img or fara_sl:
+            _sarcini.append(asyncio.create_task(dupa_pauza(_context[-1], msg, tot_text, tot_img)))
         return
     if ai_jos:
         await alerta_ai_jos()
@@ -270,6 +283,18 @@ async def proceseaza_mesaj(msg):
                      + (f"\n⚠️ {len(ordine) - len(bune)} ordine respinse" if len(bune) < len(ordine) else ""))
 
 
+_sarcini = []
+ASTEAPTA_SEC = float(os.environ.get("ASTEAPTA_SEC") or 40)
+
+
+async def dupa_pauza(intrare, msg, text, imgs):
+    """Las timp sa vina textul de dupa poza (cu SL-ul LUI). Daca a venit altceva, se ocupa acela."""
+    await asyncio.sleep(ASTEAPTA_SEC)
+    async with _rand:
+        if _context and _context[-1] is intrare:
+            await analizeaza_poza(msg, text, imgs)
+
+
 async def analizeaza_poza(msg, text, imgs):
     try:
         r = await asyncio.to_thread(video_plan.analizeaza_poze, text, imgs)
@@ -277,7 +302,7 @@ async def analizeaza_poza(msg, text, imgs):
         await anunta(f"⚠️ Nu am putut analiza poza: {e}")
         return
     if r["planuri"] or r["idei"]:
-        await raporteaza("🖼 Analiza din poza", r, planuri.adauga(r["planuri"], msg.id, msg.date.timestamp()))
+        await raporteaza("🖼 Analiza din poza", r, planuri.adauga(r["planuri"], msg.id, msg.date.timestamp()), msg)
 
 
 async def previzualizare(n=25):
