@@ -146,7 +146,11 @@ async def raporteaza(titlu, r, noi):
               f"intru singur, risc {planuri.risc:g}%" if p["auto"] else f"doar alerta ({p['motiv']})")
         linii.append(f"• {p['side']} {p['symbol']} zona {p['lo']:g}-{p['hi']:g} | SL {p['sl'] or '?'} | "
                      f"TP {', '.join(f'{t:g}' for t in p['tps']) or '?'}\n   -> {ce}")
-    await anunta("\n".join(linii if noi else linii + ["Niciun plan de intrare clar in video."]))
+    for i in r["idei"]:
+        linii.append(f"💡 {video_plan.text_idee(i)}\n   -> nu intru singur (fara zona clara), hotarasti tu")
+    if not noi and not r["idei"]:
+        linii.append("Niciun plan de intrare.")
+    await anunta("\n".join(linii))
 
 
 async def urmareste_planurile():
@@ -272,7 +276,7 @@ async def analizeaza_poza(msg, text, imgs):
     except Exception as e:
         await anunta(f"⚠️ Nu am putut analiza poza: {e}")
         return
-    if r["planuri"]:
+    if r["planuri"] or r["idei"]:
         await raporteaza("🖼 Analiza din poza", r, planuri.adauga(r["planuri"], msg.id, msg.date.timestamp()))
 
 

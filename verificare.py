@@ -64,7 +64,9 @@ def plan_real(ex):
     p = {"symbol": "EURUSD", "side": "BUY", "lo": t.ask - 0.0005, "hi": t.ask + 0.0005, "sl": round(t.ask - 0.003, 5),
          "tps": [round(t.ask + 0.003, 5), round(t.ask + 0.005, 5)], "auto": True, "motiv": None, "citat": "proba"}
     P = Planuri(ex, risc=1.0, fisier=os.path.join(tempfile.mkdtemp(), "p.json"))
-    P.adauga([p], 0, time.time() + 120)   # in viitor: bara de acum sa nu conteze ca "deja atinsa"
+    P.adauga([p], 0, time.time())
+    vechi = P._atins_intre(dict(p, lo=t.ask - 1, hi=t.ask + 1), "EURUSD", time.time() - 7200)
+    nota(vechi is True, "stie daca pretul a trecut deja prin zona (istoric MT5)")
     t0 = time.time()
     m = P.verifica()
     scrie("     " + " ".join(m))
@@ -106,7 +108,7 @@ async def grup():
     await c.start()
     video, poze = [], []
     async for m in c.iter_messages(canal, limit=80):
-        if (m.video or m.video_note) and len(video) < 2:
+        if (m.video or m.video_note) and len(video) < 1:
             video.append(m)
         elif m.photo and len(poze) < 8:
             poze.append(m)
@@ -127,6 +129,8 @@ async def grup():
                 r = await asyncio.to_thread(video_plan.analizeaza, cale, m.message or "")
             nota(True, f"citit in {time.time() - t0:.0f}s")
             scrie("  REZUMAT: " + r["rezumat"])
+            for i in r["idei"]:
+                scrie("  IDEE: " + video_plan.text_idee(i))
             for p in r["planuri"]:
                 scrie(f"  PLAN: {p['side']} {p['symbol']} zona {p['lo']:g}-{p['hi']:g} SL {p['sl']} TP {p['tps']} -> "
                       + ("intra singur" if p["auto"] else f"doar alerta: {p['motiv']}"))
@@ -152,6 +156,8 @@ async def grup():
                 nota(False, f"poza necitita: {e}")
                 continue
             scrie("  ANALIZA: " + r["rezumat"])
+            for i in r["idei"]:
+                scrie("  IDEE: " + video_plan.text_idee(i))
             for p in r["planuri"]:
                 scrie(f"  PLAN: {p['side']} {p['symbol']} zona {p['lo']:g}-{p['hi']:g} SL {p['sl']} TP {p['tps']} -> "
                       + ("intra singur" if p["auto"] else f"doar alerta: {p['motiv']}"))

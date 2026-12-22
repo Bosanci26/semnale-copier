@@ -51,10 +51,13 @@ class Planuri:
         dec = round((t.time - time.time()) / 3600) * 3600
         if not -3600 <= dec <= 4 * 3600:
             dec = 2 * 3600   # piata inchisa: tick vechi
-        bare = mt5.copy_rates_range(bs, mt5.TIMEFRAME_M1, int(de_la + dec), int(time.time() + dec + 60))
+        # barele de 1 minut incepute dupa postare (bara in care a postat nu se pune)
+        n = min(int((time.time() - de_la) / 60) + 3, 20000)
+        bare = mt5.copy_rates_from_pos(bs, mt5.TIMEFRAME_M1, 0, max(n, 3))
         if bare is None:
+            log.warning("fara istoric pe %s: %s", bs, mt5.last_error())
             return None
-        return any(b["low"] <= p["hi"] and b["high"] >= p["lo"] for b in bare)
+        return any(b["time"] >= de_la + dec and b["low"] <= p["hi"] and b["high"] >= p["lo"] for b in bare)
 
     # --- adaugare ---
     def adauga(self, planuri, msg_id, postat):

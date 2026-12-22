@@ -34,7 +34,10 @@ SISTEM = (
     '"zone_low": number|null, "zone_high": number|null (entry zone), '
     '"sl": number|null, "tps": [numbers], '
     '"needs_confirmation": bool, "confirmation": string|null, '
-    '"entry_basis": "spoken"|"chart"|"both", "quote": his exact words for the entry condition}]}. '
+    '"entry_basis": "spoken"|"chart"|"both", "quote": his exact words for the entry condition}], '
+    '"ideas": [{"symbol": str, "side": "BUY"|"SELL", "now": bool (he is ready to trade it at the current price), '
+    '"waits_for": short Romanian without diacritics or null, "sl": number|null, "tps": [numbers]}]}. '
+    "ideas = trades he wants from now on but WITHOUT a clear entry zone (those with a zone go in plans). "
     "Rules: read prices from the chart's price axis and labels; NEVER invent a number: use null when "
     "he neither says it nor clearly marks it as entry, stop or target. A level he merely mentions is "
     "not a plan. Trades already taken, already finished, or targets already reached are NOT plans. "
@@ -153,6 +156,22 @@ def complet(p):
     return p["sl"] > p["hi"] and max(p["tps"]) < p["lo"]
 
 
+def idei(brut):
+    """Directii pe care le vrea, dar fara zona clara: doar pentru anunt, nu se tranzactioneaza."""
+    out = []
+    for i in brut or []:
+        sym, side = re.sub(r"[^A-Z0-9]", "", str(i.get("symbol") or "").upper()), str(i.get("side") or "").upper()
+        if sym and side in ("BUY", "SELL"):
+            out.append({"symbol": sym, "side": side, "acum": bool(i.get("now")), "asteapta": i.get("waits_for"),
+                        "sl": _numar(i.get("sl")), "tps": [float(t) for t in i.get("tps") or [] if _numar(t) is not None]})
+    return out
+
+
+def text_idee(i):
+    return (f"{i['side']} {i['symbol']} | " + ("vrea sa intre ACUM" if i["acum"] else f"asteapta: {i['asteapta'] or '?'}")
+            + f" | TP {', '.join(f'{t:g}' for t in i['tps']) or '?'} | SL {i['sl'] or 'NU a spus'}")
+
+
 def _seamana(a, b):
     if (a["symbol"], a["side"]) != (b["symbol"], b["side"]):
         return False
@@ -196,7 +215,7 @@ def _amandoua(intrebare, imagini):
 def analizeaza_poze(text, poze):
     """Poza cu analiza (si textul ei): ce asteapta, unde are SL si TP desenate."""
     r = _amandoua(f"Chart photos posted by the mentor. Messages:\n{text or '-'}", list(enumerate(poze)))
-    return {"rezumat": str(r[0].get("summary") or ""), "planuri": combina([x.get("plans") or [] for x in r])}
+    return {"rezumat": str(r[0].get("summary") or ""), "idei": idei(r[0].get("ideas")), "planuri": combina([x.get("plans") or [] for x in r])}
 
 
 def analizeaza(cale, descriere=""):
@@ -208,4 +227,4 @@ def analizeaza(cale, descriere=""):
         intrebare = f"Caption: {descriere or '-'}\n\nTranscript:\n{text or '(no speech)'}"
         r = _amandoua(intrebare, imagini)
     return {"rezumat": str(r[0].get("summary") or ""), "transcriere": text,
-            "planuri": combina([x.get("plans") or [] for x in r])}
+            "idei": idei(r[0].get("ideas")), "planuri": combina([x.get("plans") or [] for x in r])}
