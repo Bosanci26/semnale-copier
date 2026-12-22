@@ -3,3 +3,4 @@ python-dotenv==1.0.1
 MetaTrader5==5.0.4874 ; platform_system == "Windows"
 certifi==2024.8.30
 imageio-ffmpeg==0.6.0
+cryptg==0.6.1

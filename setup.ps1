@@ -65,4 +65,4 @@ Write-Host ""
 Write-Host "================ GATA SETUP ================" -ForegroundColor Green
 Write-Host "Cod: $dest"
 Write-Host "Python portabil: $python"
-Write-Host "Urmeaza: ruleaza mt5setup.exe de pe Desktop, logheaza-te pe demo, apoi spune-i lui Claude."
+Write-Host "Gata. Poti rula verificare.bat sau rulare_nonstop.bat."

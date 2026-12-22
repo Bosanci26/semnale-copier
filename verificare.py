@@ -86,6 +86,19 @@ def plan_real(ex):
     nota(not mt5.positions_get(symbol="EURUSD"), "pozitiile de proba sunt inchise")
 
 
+def progres():
+    ultim = [-10]
+
+    def f(gata, total):
+        pct = int(100 * gata / total) if total else 0
+        if pct >= ultim[0] + 10:
+            ultim[0] = pct
+            print(f"     descarc: {pct}% din {total / 1e6:.0f} MB", flush=True)
+        if pct == 100:
+            print("     il ascult si ma uit la grafic (cam 1 minut)...", flush=True)
+    return f
+
+
 async def grup():
     canal = os.environ["TG_CHANNELS"].split(",")[0].strip()
     canal = int(canal) if canal.lstrip("-").isdigit() else canal
@@ -97,6 +110,11 @@ async def grup():
             video.append(m)
         elif m.photo and len(poze) < 8:
             poze.append(m)
+    try:
+        import cryptg  # noqa: F401
+        nota(True, "descarcare rapida instalata")
+    except Exception as e:
+        nota(False, f"descarcare rapida LIPSA ({e}) - video-urile vor merge foarte incet")
     scrie("\n2+3. VIDEO-URI REALE DIN GRUP (dureaza 1-3 minute fiecare)")
     if not video:
         scrie("     niciun video in ultimele 80 de mesaje")
@@ -105,7 +123,7 @@ async def grup():
         try:
             t0 = time.time()
             with tempfile.TemporaryDirectory() as d:
-                cale = await c.download_media(m, os.path.join(d, "v.mp4"))
+                cale = await c.download_media(m, os.path.join(d, "v.mp4"), progress_callback=progres())
                 r = await asyncio.to_thread(video_plan.analizeaza, cale, m.message or "")
             nota(True, f"citit in {time.time() - t0:.0f}s")
             scrie("  REZUMAT: " + r["rezumat"])
