@@ -37,6 +37,13 @@ Copy-Item "$env:TEMP\copier_x\semnale-copier-main\*" $dest -Recurse -Force
 Write-Host "==== 4/5 Instalez bibliotecile Python ====" -ForegroundColor Cyan
 & $python -m pip install -r "$dest\requirements.txt" -q --no-warn-script-location
 
+# cheia Groq (transcrierea video-urilor) - o cere o singura data
+$envf = "$dest\.env"
+if ((Test-Path $envf) -and -not (Select-String -Path $envf -Pattern '^GROQ_API_KEY=\S' -Quiet)) {
+  $g = (Read-Host "Lipeste cheia Groq (gsk_...) si apasa Enter").Trim()
+  if ($g) { Add-Content -Path $envf -Value "`r`nGROQ_API_KEY=$g" -Encoding ASCII; Write-Host "Cheia Groq salvata." -ForegroundColor Green }
+}
+
 Write-Host "==== 5/5 MetaTrader 5 ====" -ForegroundColor Cyan
 $ok = Test-Path "$env:USERPROFILE\Desktop\mt5setup.exe"
 if ($ok) { Write-Host "MT5 deja descarcat, sar peste." }

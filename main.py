@@ -15,6 +15,7 @@ import time
 import base64
 import logging
 import asyncio
+import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -25,6 +26,8 @@ from telethon import TelegramClient, events
 from parser import parse_signal, is_tradeable, signature
 from ai_parser import read_best
 from executor_mt5 import Executor
+from planuri import Planuri
+import video_plan
 
 load_dotenv(os.path.join(HERE, ".env"), override=True)
 
@@ -50,13 +53,19 @@ CFG = {
     "MT5_PASSWORD": os.environ.get("MT5_PASSWORD"),
     "MT5_SERVER": os.environ.get("MT5_SERVER", "RoboForex-Demo"),
     "SYMBOL_SUFFIX": os.environ.get("SYMBOL_SUFFIX", ""),
-    "RISK_PERCENT": os.environ.get("RISK_PERCENT", "0.5"),
+    "RISK_MIN": os.environ.get("RISK_MIN") or os.environ.get("RISK_PERCENT") or "3",
+    "RISK_MAX": os.environ.get("RISK_MAX") or os.environ.get("RISK_PERCENT") or "5",
     "FIXED_LOT": os.environ.get("FIXED_LOT") or None,
     "MAX_LOT": os.environ.get("MAX_LOT", "1.0"),
     "MAGIC": os.environ.get("MAGIC", "777001"),
 }
 
 executor = Executor(CFG)
+# planurile din analizele video: "daca pretul ajunge acolo, intram"
+planuri = Planuri(executor,
+                  risc=float(os.environ.get("RISK_VIDEO") or 3),
+                  zile=float(os.environ.get("VIDEO_ZILE") or 3),
+                  permite_real=os.environ.get("VIDEO_REAL", "false").lower() == "true")
 client = TelegramClient(os.path.join(HERE, "sesiune_telegram"), API_ID, API_HASH)
 
 # --- protectie la dubluri (acelasi semnal postat/forwardat de 2 ori) ---
@@ -88,6 +97,63 @@ async def _imagine(msg):
         return None
 
 
+async def anunta(text):
+    """Mesaj la tine, in Saved Messages."""
+    log.info("ANUNT: %s", text)
+    try:
+        await client.send_message("me", text)
+    except Exception as e:
+        log.warning("nu am putut trimite anuntul: %s", e)
+
+
+def _e_video(msg):
+    return bool(getattr(msg, "video", None) or getattr(msg, "video_note", None))
+
+
+async def proceseaza_video(msg):
+    """Descarca video-ul, scoate planurile si le pune sub urmarire."""
+    if msg.id in planuri.date["video"]:
+        return
+    log.info("VIDEO nou (mesaj %s) - il analizez...", msg.id)
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            cale = await client.download_media(msg, os.path.join(d, "video.mp4"))
+            r = await asyncio.to_thread(video_plan.analizeaza, cale, msg.message or "")
+        noi = planuri.adauga(r["planuri"], msg.id, msg.date.timestamp())
+    except Exception as e:
+        log.exception("video neanalizat")
+        await anunta(f"⚠️ Nu am putut analiza video-ul de pe War Zone: {e}")
+        return
+    log.info("TRANSCRIERE:\n%s", r["transcriere"])
+    linii = [f"🎥 Analiza video: {msg.message or ''}", r["rezumat"], ""]
+    for p in noi:
+        ce = (p["stare"] if p["stare"] != "asteapta" else
+              f"intru singur, risc {planuri.risc:g}%" if p["auto"] else f"doar alerta ({p['motiv']})")
+        linii.append(f"• {p['side']} {p['symbol']} zona {p['lo']:g}-{p['hi']:g} | SL {p['sl'] or '?'} | "
+                     f"TP {', '.join(f'{t:g}' for t in p['tps']) or '?'}\n   -> {ce}")
+    await anunta("\n".join(linii if noi else linii + ["Niciun plan de intrare clar in video."]))
+
+
+async def urmareste_planurile():
+    while True:
+        try:
+            for m in planuri.verifica():
+                await anunta(m)
+        except Exception:
+            log.exception("eroare la urmarirea planurilor")
+        await asyncio.sleep(2)
+
+
+async def video_recente(ore=48):
+    """La pornire: video-urile din ultimele 48h pe care nu le-am citit inca."""
+    for ch in CANALE:
+        async for m in client.iter_messages(ch, limit=60):
+            if time.time() - m.date.timestamp() > ore * 3600:
+                break
+            if _e_video(m):
+                await proceseaza_video(m)
+
+
 _last_ai_alert = 0
 
 
@@ -109,13 +175,16 @@ async def alerta_ai_jos():
 
 @client.on(events.NewMessage(chats=CANALE if CANALE else None))
 async def on_message(event):
+    if _e_video(event.message):
+        await proceseaza_video(event.message)
+        return
     text = event.message.message or ""
     img = await _imagine(event.message)
     if not text.strip() and not img:
         return
 
     # 1) AI citeste ca un om (text SI poza); daca pica, cad pe reguli (doar text)
-    sig = read_best(text, image_b64=img)
+    sig = await asyncio.to_thread(read_best, text, image_b64=img)
     ai_jos = sig is None
     if sig is None:
         sig = parse_signal(text)
@@ -147,8 +216,12 @@ async def on_message(event):
     if e_duplicat(sig):
         log.info("DUPLICAT (acelasi semnal vazut recent) - nu-l execut din nou.")
         return
+    if planuri.anuleaza(sig["symbol"], "inlocuit de semnal scris"):
+        log.info("Planul din video pe %s cade: am semnal scris.", sig["symbol"])
     try:
-        executor.execute(sig)
+        r = executor.execute(sig)
+        if r.get("error"):
+            await anunta(f"⚠️ Semnal {sig['side']} {sig['symbol']} NEexecutat: {r['error']}")
     except Exception as e:
         log.exception("eroare la executie: %s", e)
 
@@ -163,15 +236,16 @@ async def previzualizare(n=25):
             img = await _imagine(m)
             if not text.strip() and not img:
                 continue
-            sig = read_best(text, image_b64=img)
+            sig = await asyncio.to_thread(read_best, text, image_b64=img)
             if sig is None:
                 sig = parse_signal(text)
             if sig and sig.get("is_management"):
                 continue
             if sig and is_tradeable(sig):
                 gasite += 1
-                log.info("  [vechi] %s %s entry=%s SL=%s TP=%s",
-                         sig["side"], sig["symbol"], sig["entry"], sig["sl"], sig["tps"])
+                log.info("  [vechi] %s %s entry=%s SL=%s TP=%s%s",
+                         sig["side"], sig["symbol"], sig["entry"], sig["sl"], sig["tps"],
+                         "  (modelele NU-s de acord, nu l-as executa)" if sig.get("needs_review") else "")
     log.info("--- Gata previzualizarea: %d semnale citite din trecut. De-acum astept semnale NOI. ---", gasite)
 
 
@@ -181,6 +255,8 @@ def main():
              CFG["DRY_RUN"], CANALE or "(toate)")
     log.info("Prima data va cere codul de logare Telegram (de pe telefonul tau).")
     client.start()
+    client.loop.create_task(urmareste_planurile())
+    client.loop.create_task(video_recente())
     client.loop.run_until_complete(previzualizare())
     client.run_until_disconnected()
 

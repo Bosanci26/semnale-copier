@@ -2,3 +2,4 @@
 *.session
 *.log
 __pycache__/
+planuri.json*

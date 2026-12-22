@@ -14,6 +14,7 @@ import json
 import logging
 import urllib.request
 import urllib.error
+from concurrent.futures import ThreadPoolExecutor
 
 try:
     import certifi
@@ -168,8 +169,11 @@ def read_best(text, timeout=20, image_b64=None):
     """Citeste cu modelele din MODELS (text si/sau poza). Daca primele doua sunt de
     acord -> sigur. Daca nu -> marcheaza needs_review (nu se executa automat)."""
     results = []
-    for m in _models():
-        r = read_with_ai(text, timeout=timeout, model=m, image_b64=image_b64)
+    modele = _models()
+    with ThreadPoolExecutor(max_workers=max(1, len(modele))) as ex:   # deodata, nu pe rand
+        raspunsuri = list(ex.map(
+            lambda m: read_with_ai(text, timeout=timeout, model=m, image_b64=image_b64), modele))
+    for m, r in zip(modele, raspunsuri):
         if r:
             r["model_used"] = m
             results.append(r)

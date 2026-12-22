@@ -101,35 +101,45 @@ class Executor:
         return round((self.risk_min + self.risk_max) / 2, 2)  # medium/necunoscut -> mijloc
 
     # -- marimea lotului din risc --
-    def _lot_for(self, bsymbol, entry_price, sl_price, risk_pct):
-        if self.fixed_lot:
-            return min(float(self.fixed_lot), self.max_lot)
-        if self.dry or mt5 is None:
-            return min(0.01, self.max_lot)  # valoare orientativa in simulare
+    def _pierdere_pe_lot(self, bsymbol, side, entry, sl):
+        """Cati bani (in moneda contului) pierde 1 lot daca ia SL."""
+        t = mt5.ORDER_TYPE_BUY if side == "BUY" else mt5.ORDER_TYPE_SELL
+        p = mt5.order_calc_profit(t, bsymbol, 1.0, float(entry), float(sl))
+        if p is not None and p < 0:
+            return -p
         info = mt5.symbol_info(bsymbol)
-        acc = mt5.account_info()
-        if not info or not acc:
-            return 0.01
-        risk_money = acc.balance * risk_pct / 100.0
-        dist = abs(entry_price - sl_price)
-        if dist <= 0:
-            return info.volume_min
-        # valoarea unui "point" pentru 1 lot
-        tick_val = info.trade_tick_value
-        tick_size = info.trade_tick_size or info.point
-        loss_per_lot = (dist / tick_size) * tick_val
-        if loss_per_lot <= 0:
-            return info.volume_min
-        lot = risk_money / loss_per_lot
-        # rotunjim la pasul lotului
-        step = info.volume_step or 0.01
-        lot = math.floor(lot / step) * step
-        lot = max(info.volume_min, min(lot, self.max_lot, info.volume_max))
-        return round(lot, 2)
+        if not info:
+            return 0.0
+        return abs(entry - sl) / (info.trade_tick_size or info.point) * info.trade_tick_value
+
+    def _loturi(self, bsymbol, side, entry, sl, risk_pct, n):
+        """Lista de loturi (cate unul pe TP, primele TP-uri intai). Suma lor NU depaseste
+        riscul cerut. Lista goala = nici lotul minim nu incape in risc, deci nu intram."""
+        if self.dry or mt5 is None:
+            return [0.01] * n
+        info, acc = mt5.symbol_info(bsymbol), mt5.account_info()
+        pe_lot = self._pierdere_pe_lot(bsymbol, side, entry, sl) if info else 0
+        if not info or not acc or pe_lot <= 0:
+            return []
+        pas = info.volume_step or 0.01
+        if self.fixed_lot:
+            total = float(self.fixed_lot)
+        else:
+            total = acc.balance * risk_pct / 100.0 / pe_lot
+        total = min(total, self.max_lot)
+        unitati = math.floor(total / pas + 1e-9)
+        minim = max(1, math.ceil(info.volume_min / pas - 1e-9))
+        k = min(n, unitati // minim)
+        if k <= 0:
+            return []
+        baza, rest = divmod(unitati, k)
+        maxim = math.floor(info.volume_max / pas + 1e-9)
+        return [round(min(baza + (1 if i < rest else 0), maxim) * pas, 4) for i in range(k)]
 
     # -- executie --
-    def execute(self, sig):
-        """sig = rezultatul din parser.parse_signal. Pune cate un ordin pe fiecare TP."""
+    def execute(self, sig, risk_pct=None):
+        """sig = rezultatul din parser.parse_signal. Pune cate un ordin pe fiecare TP.
+        risk_pct: risc fix pentru intrarea asta (planurile din video); None = min..max."""
         bsymbol = self._broker_symbol(sig["symbol"])
         tps = sig["tps"]
         sl = sig["sl"]
@@ -143,9 +153,13 @@ class Executor:
                 return {"error": f"symbol {bsymbol} inexistent"}
 
         # pretul de referinta: entry (sau mijlocul zonei)
+        # La MARKET conteaza pretul de ACUM, nu cel din mesaj (poate a trecut timp).
         ref = sig["entry"]
-        if ref is None and not self.dry and mt5 is not None:
+        if (ref is None or otype == "MARKET") and not self.dry and mt5 is not None:
             tick = mt5.symbol_info_tick(bsymbol)
+            if not tick or not tick.bid:
+                log.error("Nu am pret pentru %s - semnal SARIT.", bsymbol)
+                return {"error": "fara pret"}
             ref = tick.ask if side == "BUY" else tick.bid
 
         # SL dat in pipi -> il transformam in pret, din ref
@@ -164,22 +178,23 @@ class Executor:
                 log.error("REFUZ: SL/TP pe partea gresita fata de pret (%s). Semnal SARIT.", ref)
                 return {"error": "SL/TP pe dos"}
 
-        rp = self._risk_pct(sig)
+        rp = risk_pct if risk_pct is not None else self._risk_pct(sig)
         log.info("Risc ales: %.1f%% (semnal evaluat ca risc=%s)", rp, sig.get("risk") or "necunoscut")
-        n = max(1, len(tps))
-        total_lot = self._lot_for(bsymbol, ref or 0, sl or 0, rp)
-        per = max(0.01, round(total_lot / n, 2)) if total_lot else 0.01
+        loturi = self._loturi(bsymbol, side, ref, sl, rp, len(tps))
+        if not loturi:
+            log.error("REFUZ: nici lotul minim pe %s nu incape in %.1f%% risc.", bsymbol, rp)
+            return {"error": f"lotul minim pe {bsymbol} ar risca mai mult de {rp:g}%"}
+        if len(loturi) < len(tps):
+            log.warning("Contul e mic: pun %d din %d TP-uri ca sa nu depasesc riscul.", len(loturi), len(tps))
+        tps = sorted(tps, reverse=(side == "SELL"))   # cel mai apropiat TP intai
 
-        plan = []
-        for i, tp in enumerate(tps, 1):
-            plan.append({
-                "symbol": bsymbol, "side": side, "type": otype,
-                "lot": per, "entry": ref, "sl": sl, "tp": tp, "idx": i,
-            })
+        plan = [{"symbol": bsymbol, "side": side, "type": otype, "lot": lot,
+                 "entry": ref, "sl": sl, "tp": tp, "idx": i}
+                for i, (lot, tp) in enumerate(zip(loturi, tps), 1)]
 
         if self.dry:
-            log.info("[DRY_RUN] AS PUNE %d ordine pe %s %s (%s), lot %.2f fiecare, SL %s:",
-                     len(plan), side, bsymbol, otype, per, sl)
+            log.info("[DRY_RUN] AS PUNE %d ordine pe %s %s (%s), SL %s:",
+                     len(plan), side, bsymbol, otype, sl)
             for p in plan:
                 log.info("   -> #%d  %s %s  lot %.2f  entry %s  SL %s  TP %s",
                          p["idx"], p["side"], p["symbol"], p["lot"], p["entry"], p["sl"], p["tp"])
@@ -211,10 +226,15 @@ class Executor:
             "magic": int(self.cfg.get("MAGIC", 777001)),
             "comment": f"copier TP{p['idx']}",
             "type_time": mt5.ORDER_TIME_GTC,
-            "type_filling": mt5.ORDER_FILLING_IOC,
         }
-        r = mt5.order_send(req)
-        ok = r and r.retcode == mt5.TRADE_RETCODE_DONE
+        moduri = ([mt5.ORDER_FILLING_IOC, mt5.ORDER_FILLING_FOK, mt5.ORDER_FILLING_RETURN] if is_market
+                  else [mt5.ORDER_FILLING_RETURN, mt5.ORDER_FILLING_IOC, mt5.ORDER_FILLING_FOK])
+        r = None
+        for fill in moduri:
+            r = mt5.order_send(dict(req, type_filling=fill))
+            if r is None or r.retcode != mt5.TRADE_RETCODE_INVALID_FILL:
+                break
+        ok = r is not None and r.retcode in (mt5.TRADE_RETCODE_DONE, mt5.TRADE_RETCODE_PLACED)
         log.info("ordin #%d %s: %s", p["idx"], "OK" if ok else "ESEC",
                  getattr(r, "comment", r))
         return {"idx": p["idx"], "ok": bool(ok), "retcode": getattr(r, "retcode", None)}
