@@ -132,7 +132,7 @@ def read_with_ai(text, timeout=20, model=None, image_b64=None):
     body = json.dumps({
         "model": model,
         "temperature": 0,
-        "max_tokens": 1024,
+        "max_tokens": 4000,
         "response_format": {"type": "json_object"},
         "messages": [
             {"role": "system", "content": SYSTEM},
@@ -151,7 +151,14 @@ def read_with_ai(text, timeout=20, model=None, image_b64=None):
         with urllib.request.urlopen(req, timeout=timeout, context=_SSL_CTX) as resp:
             data = json.loads(resp.read())
         content = data["choices"][0]["message"]["content"]
-        parsed = json.loads(content)
+        try:
+            parsed = json.loads(content)
+        except (ValueError, TypeError):   # uneori vine cu ```json sau text in jur
+            t = content or ""
+            if "{" not in t:
+                log.warning("raspuns AI fara JSON de la %s: %r", model, t[:200])
+                raise
+            parsed = json.loads(t[t.index("{"):t.rindex("}") + 1])
         return _to_result(parsed, text)
     except urllib.error.HTTPError as e:
         try:
