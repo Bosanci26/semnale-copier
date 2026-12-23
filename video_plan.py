@@ -147,7 +147,7 @@ def curata(p):
     lo, hi = (lo if lo is not None else hi), (hi if hi is not None else lo)
     sym = re.sub(r"[^A-Z0-9]", "", str(p.get("symbol") or "").upper())
     side = str(p.get("side") or "").upper()
-    if not sym or side not in ("BUY", "SELL") or lo is None:
+    if not re.fullmatch(r"[A-Z]{6}|[A-Z]{2,6}\d{2,3}", sym) or side not in ("BUY", "SELL") or lo is None:
         return None
     return {"symbol": {"GOLD": "XAUUSD"}.get(sym, sym), "side": side, "lo": min(lo, hi), "hi": max(lo, hi),
             "sl": _numar(p.get("sl")), "tps": [float(t) for t in p.get("tps") or [] if _numar(t) is not None],

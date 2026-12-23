@@ -64,7 +64,7 @@ CFG = {
 executor = Executor(CFG)
 # planurile din analizele video: "daca pretul ajunge acolo, intram"
 planuri = Planuri(executor,
-                  risc=float(os.environ.get("RISK_VIDEO") or 3),
+                  risc=float(os.environ.get("RISK_VIDEO") or CFG["RISK_MAX"]),
                   zile=float(os.environ.get("VIDEO_ZILE") or 3),
                   permite_real=os.environ.get("VIDEO_REAL", "true").lower() == "true")
 client = TelegramClient(os.path.join(HERE, "sesiune_telegram"), API_ID, API_HASH)
@@ -219,6 +219,11 @@ async def on_message(event):
         await proceseaza_mesaj(event.message)
 
 
+_V = "USD EUR GBP JPY CHF CAD AUD NZD".split()
+SIMBOLURI = {a + b for a in _V for b in _V if a != b} | {
+    "XAUUSD", "XAGUSD", "GOLD", "AUR", "XAU", "US30", "NAS100", "US100", "US500", "UK100", "GER40", "BTCUSD"}
+
+
 async def proceseaza_mesaj(msg):
     text = (msg.message or "").strip()
     img = await _imagine(msg)
@@ -229,6 +234,18 @@ async def proceseaza_mesaj(msg):
     inainte = list(_context)
     _context.append({"t": now, "text": text, "img": img})
     log.info("MESAJ NOU%s: %s", " (cu poza)" if img else "", text[:300])
+
+    # "am deschis si eu setup-ul de pe NZDJPY": ordinul care astepta intra acum la piata
+    if re.search(r"\bam\s+(deschis|intrat|activat|bagat)\b", text, re.I) and not re.search(r"\bSL\b", text, re.I):
+        sym = next((x for x in re.findall(r"[A-Z0-9]+", text.upper().replace("/", "")) if x in SIMBOLURI), None)
+        r = executor.confirmat_de_el({"GOLD": "XAUUSD", "AUR": "XAUUSD", "XAU": "XAUUSD"}.get(sym, sym))
+        if r is not None:
+            bune = [o for o in r.get("orders") or [] if o.get("ok")]
+            await anunta(f"✅ A intrat si el: am trecut {r['symbol']} de pe asteptare pe intrare la piata ({len(bune)} ordine)."
+                         if bune else f"⚠️ A intrat si el pe {r['symbol']}, dar intrarea noastra NU a mers: "
+                                      f"{r.get('error') or r.get('orders')}")
+            _context.clear()
+            return
 
     # 1) mesajul singur; 2) daca nu e complet, impreuna cu cele de dinainte (poza + textul ei)
     sig, ai_jos = await citeste(text, [img] if img else [])
@@ -267,6 +284,7 @@ async def proceseaza_mesaj(msg):
     _context.clear()
     if planuri.anuleaza(sig["symbol"], "inlocuit de semnal scris"):
         log.info("Planul din analiza pe %s cade: am semnal.", sig["symbol"])
+    sig["asteapta"] = bool(re.search(r"a[sșş]tept|limit|pending|(c[aâ]nd|dac[aă])\s+(ajunge|pre[tțţ]ul)", tot_text, re.I))
     try:
         r = executor.execute(sig)
     except Exception as e:

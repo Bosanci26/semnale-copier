@@ -43,6 +43,13 @@ if (Test-Path "$dest\.env") {
   if ($c.Contains("openai/gpt-5.1")) { [IO.File]::WriteAllText("$dest\.env", $c.Replace("openai/gpt-5.1", "openai/gpt-5.5")); Write-Host "Model schimbat: gpt-5.5" }
 }
 
+# risc 8% pe trade, cerut de Lucian 23 dec (schimba doar valorile vechi 3/5)
+if (Test-Path "$dest\.env") {
+  $c = [IO.File]::ReadAllText("$dest\.env")
+  $n = $c -replace '(?m)^RISK_MIN=3(\r?)$','RISK_MIN=8$1' -replace '(?m)^RISK_MAX=5(\r?)$','RISK_MAX=8$1' -replace '(?m)^RISK_VIDEO=3(\r?)$','RISK_VIDEO=8$1'
+  if ($n -ne $c) { [IO.File]::WriteAllText("$dest\.env", $n); Write-Host "Risc schimbat: 8% pe trade" }
+}
+
 # cheia Groq (transcrierea video-urilor) - o cere o singura data
 $envf = "$dest\.env"
 if ((Test-Path $envf) -and -not (Select-String -Path $envf -Pattern '^GROQ_API_KEY=\S' -Quiet)) {

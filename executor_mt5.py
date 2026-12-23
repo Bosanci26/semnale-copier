@@ -185,6 +185,21 @@ class Executor:
                 log.error("Simbolul %s nu exista la broker - semnal SARIT.", bsymbol)
                 return {"error": f"symbol {bsymbol} inexistent"}
 
+        # El e deja in trade? Daca pretul e langa intrarea lui (sau chiar mai bun), intru la piata;
+        # un ordin limit la cativa pips distanta rateaza trade-ul. Raman pe limit doar daca el asteapta.
+        if otype != "MARKET" and sig["entry"] is not None and sl is not None and not self.dry and mt5 is not None:
+            tick = mt5.symbol_info_tick(bsymbol)
+            if tick and tick.bid:
+                s = 1 if side == "BUY" else -1
+                acum = tick.ask if side == "BUY" else tick.bid
+                peste = s * (acum - sig["entry"])          # >0: pretul a plecat deja in directia lui
+                dist = abs(sig["entry"] - sl)
+                mai_bun = otype == "LIMIT" and peste <= 0 and s * (acum - sl) > 0
+                langa = abs(peste) <= 0.25 * dist and not sig.get("asteapta")
+                if mai_bun or langa:
+                    log.info("Pretul %s e langa intrarea lui %s: intru la piata.", acum, sig["entry"])
+                    otype = "MARKET"
+
         # pretul de referinta: entry (sau mijlocul zonei)
         # La MARKET conteaza pretul de ACUM, nu cel din mesaj (poate a trecut timp).
         ref = sig["entry"]
@@ -237,6 +252,29 @@ class Executor:
         for p in plan:
             results.append(self._send_one(p))
         return {"dry_run": False, "orders": results}
+
+    def confirmat_de_el(self, symbol=None):
+        """El scrie "am deschis si eu": ordinul nostru in asteptare devine intrare la piata.
+        None = nu avem niciun ordin de transformat."""
+        if self.dry or mt5 is None:
+            return None
+        magic = int(self.cfg.get("MAGIC", 777001))
+        ord_ = [o for o in (mt5.orders_get() or []) if o.magic == magic]
+        if symbol:
+            bs = self._broker_symbol(symbol)
+            ord_ = [o for o in ord_ if o.symbol == bs]
+        if not ord_ or len({o.symbol for o in ord_}) != 1:
+            return None
+        o0 = ord_[0]
+        buy = o0.type in (mt5.ORDER_TYPE_BUY_LIMIT, mt5.ORDER_TYPE_BUY_STOP)
+        for o in ord_:
+            r = mt5.order_send({"action": mt5.TRADE_ACTION_REMOVE, "order": o.ticket})
+            if r is None or r.retcode != mt5.TRADE_RETCODE_DONE:
+                return {"error": "nu am putut sterge ordinul in asteptare", "symbol": o0.symbol}
+        r = self.execute({"symbol": symbol or o0.symbol, "side": "BUY" if buy else "SELL", "order_type": "MARKET",
+                          "entry": None, "sl": o0.sl, "sl_pips": None, "tps": [o.tp for o in ord_], "risk": None})
+        r["symbol"] = o0.symbol
+        return r
 
     def _send_one(self, p):
         if mt5 is None:

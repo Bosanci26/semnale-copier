@@ -174,8 +174,14 @@ def _models():
 
 def _same_trade(a, b):
     """Acelasi trade? Cifrele citite de pe desen difera putin: tolerez 10% din distanta pana la SL."""
-    if any(a.get(k) != b.get(k) for k in ("symbol", "side", "order_type")):
+    if any(a.get(k) != b.get(k) for k in ("symbol", "side")):
         return False
+    tipuri = {a.get("order_type"), b.get("order_type")}
+    if len(tipuri) > 1:
+        if tipuri != {"MARKET", "LIMIT"}:
+            return False
+        # unul zice "acum", altul "limit" la pretul desenat: acelasi trade, pretul live hotaraste
+        a, b = dict(a, order_type="MARKET"), dict(b, order_type="MARKET")
     if a.get("sl") is None or b.get("sl") is None:
         return a.get("sl") == b.get("sl") and a.get("sl_pips") == b.get("sl_pips") and a["tps"] == b["tps"]
     ea, eb = a.get("entry"), b.get("entry")
@@ -217,6 +223,8 @@ def read_best(text, timeout=45, image_b64=None):
     main["models_tried"] = [r.get("model_used") for r in results]
     if len(results) >= 2:
         main["agreement"] = _same_trade(results[0], results[1])
+        if main["agreement"] and main["order_type"] == "MARKET" and results[1]["order_type"] == "LIMIT":
+            main["order_type"], main["entry"] = "LIMIT", results[1]["entry"]
         if not main["agreement"]:
             main["needs_review"] = True
             main["warnings"].append(
