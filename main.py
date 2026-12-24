@@ -303,6 +303,14 @@ async def proceseaza_mesaj(msg):
     if img:
         _sarcini.append(asyncio.create_task(invata_stil(img, msg.chat_id)))
 
+    try:
+        if text and await be_cerut_de_el(text):
+            _context.clear()
+            return
+    except Exception as e:
+        log.exception("BE")
+        await alarma(f"⚠️ El a cerut BE, dar nu am putut muta SL-ul: {e}. Muta-l tu.")
+
     # "am deschis si eu setup-ul de pe NZDJPY": ordinul care astepta intra acum la piata
     if re.search(r"\bam\s+(deschis|intrat|activat|bagat)\b", text, re.I) and not re.search(r"\bSL\b", text, re.I):
         sym = next((x for x in re.findall(r"[A-Z0-9]+", text.upper().replace("/", "")) if x in SIMBOLURI), None)
@@ -447,6 +455,63 @@ async def paza_creditului(prag=3.0):
         await asyncio.sleep(1800)
 
 
+def text_be(rez, motiv):
+    L = [f"🛡 BE ({motiv}):"]
+    for p, err in rez:
+        L.append(f"   {p.symbol.upper()} {p.volume:g}: " + (f"SL mutat la intrare, {p.price_open:g}" if err is None else f"NU am mutat SL-ul, {err}"))
+    return "\n".join(L)
+
+
+async def paza_be():
+    """TP1 luat -> restul semnalului pe BE."""
+    esuate = {}
+    while True:
+        try:
+            rez = executor.be_dupa_tp1()
+            # un esec se incearca mai departe, dar il anunt o singura data
+            noi = [(p, e) for p, e in rez if e is None or esuate.get(p.ticket) != e]
+            esuate.update({p.ticket: e for p, e in rez if e})
+            if noi:
+                await alarma(text_be(noi, "TP1 atins"))
+        except Exception as e:
+            log.warning("BE: %s", e)
+        await asyncio.sleep(3)
+
+
+_BE = re.compile(r"\bBE\b|\bb/e\b|(?i:break\s*-?\s*even|risk\s*-?\s*free|\b(?:la|pe)\s+be\b|"
+                 r"\b(?:sl|stop(?:ul|\s*loss)?)(?:-?ul)?\b[^.\n]{0,25}\b(?:la|pe|in|\u00een)\s+(?:intrare|entry|zero|0)\b)")
+_TP1 = re.compile(r"\b(tp\s*1|primul\s+(target|tp)|target(ul)?\s*1|first\s+target)\b", re.I)
+_ATINS = re.compile(r"\b(atins|lovit|luat|hit|done)\b|✅", re.I)
+_NU_ACUM = re.compile(r"\b(nu|c[a\u00e2]nd|dac[a\u0103]|p[a\u00e2]n[a\u0103]|dup[a\u0103]\s+ce\s+(va|ajunge|atinge))\b", re.I)
+
+
+def simbolul(text):
+    sym = next((x for x in re.findall(r"[A-Z0-9]+", text.upper().replace("/", "")) if x in SIMBOLURI), None)
+    return {"GOLD": "XAUUSD", "AUR": "XAUUSD", "XAU": "XAUUSD"}.get(sym, sym)
+
+
+async def be_cerut_de_el(text):
+    """"SL la BE" sau "TP1 atins". Intoarce True daca mesajul era doar despre asta."""
+    cere, atins = bool(_BE.search(text)), bool(_TP1.search(text) and _ATINS.search(text))
+    if not cere and not atins:
+        return False
+    # doar propozitia cu BE conteaza la "nu / cand / daca"
+    linii = [x for x in re.split(r"[.\n!]", text) if _BE.search(x) or _TP1.search(x)]
+    if all(_NU_ACUM.search(x) for x in linii):
+        return False
+    sym = simbolul(text)
+    poz = executor.deschise(sym)
+    if not poz:
+        return False
+    if sym is None and len({p.symbol for p in poz}) > 1:
+        await alarma(f"⚠️ El vorbeste de BE, dar nu zice pe ce pereche si ai mai multe deschise. Uita-te tu: {text[:200]}")
+        return cere
+    rez = executor.pune_be(poz)
+    if rez:
+        await alarma(text_be(rez, "a zis el" if cere else "el zice ca TP1 e atins"))
+    return cere and not re.search(r"\b(buy|sell|cump[a\u0103]r|v[a\u00e2]nd)", text, re.I)
+
+
 async def jurnalul_meu():
     """Trade-urile tale inchise (bot sau de mana), pe loc; duminica seara, tu fata de el."""
     while True:
@@ -521,6 +586,7 @@ def main():
     client.loop.create_task(paza_creditului())
     client.loop.create_task(puls())
     client.loop.create_task(paza_mt5())
+    client.loop.create_task(paza_be())
     client.loop.run_until_complete(previzualizare())
     client.loop.create_task(jurnalul_meu())
     client.run_until_disconnected()

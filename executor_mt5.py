@@ -309,7 +309,7 @@ class Executor:
         ord_ = [o for o in (mt5.orders_get() or []) if o.magic == magic]
         if symbol:
             bs = self._broker_symbol(symbol)
-            ord_ = [o for o in ord_ if o.symbol == bs]
+            ord_ = [o for o in ord_ if o.symbol.lower() == bs.lower()]
         if not ord_ or len({o.symbol for o in ord_}) != 1:
             return None
         o0 = ord_[0]
@@ -354,6 +354,49 @@ class Executor:
                         "side": "BUY" if intrari[0].type == mt5.DEAL_TYPE_BUY else "SELL", "profit": round(profit, 2),
                         "pct": round(profit / baza * 100, 2) if baza > 0 else None})
         return out
+
+    # -- BE: SL-ul mutat pe pretul de intrare --
+    def pune_be(self, pozitii):
+        """Intoarce [(pozitie, None daca a mers | motivul)]. Cele deja pe BE (sau mai bine) sunt sarite."""
+        out = []
+        for p in pozitii:
+            s = 1 if p.type == mt5.POSITION_TYPE_BUY else -1
+            if p.sl and s * (p.sl - p.price_open) >= 0:
+                continue
+            info, tick = mt5.symbol_info(p.symbol), mt5.symbol_info_tick(p.symbol)
+            acum = (tick.bid if s == 1 else tick.ask) if tick else 0
+            minim = (getattr(info, "trade_stops_level", 0) or 0) * info.point if info else 0
+            if not acum or s * (acum - p.price_open) <= minim:
+                out.append((p, "pretul e prea aproape de intrare sau pe minus"))
+                continue
+            r = mt5.order_send({"action": mt5.TRADE_ACTION_SLTP, "position": p.ticket, "symbol": p.symbol,
+                                "sl": p.price_open, "tp": p.tp, "magic": p.magic})
+            ok = r is not None and r.retcode == mt5.TRADE_RETCODE_DONE
+            out.append((p, None if ok else f"brokerul a refuzat: {getattr(r, 'comment', r)}"))
+        return out
+
+    def deschise(self, symbol=None):
+        """Toate pozitiile, si cele puse de mana."""
+        if self.dry or mt5 is None:
+            return []
+        bs = self._broker_symbol(symbol) if symbol else None
+        return [p for p in (mt5.positions_get() or []) if bs is None or p.symbol.lower() == bs.lower()]
+
+    def be_dupa_tp1(self):
+        """Cand primul TP al unui semnal s-a inchis pe profit, restul pozitiilor lui trec pe BE."""
+        poz = self.deschise()
+        if not poz:
+            return []
+        zi = 86400
+        deals = mt5.history_deals_get(datetime.fromtimestamp(time.time() - 14 * zi), datetime.fromtimestamp(time.time() + 2 * zi)) or []
+        intrari = {d.position_id: d for d in deals if d.entry == mt5.DEAL_ENTRY_IN}
+        castigate = [intrari[d.position_id] for d in deals
+                     if d.entry == mt5.DEAL_ENTRY_OUT and d.reason == mt5.DEAL_REASON_TP and d.position_id in intrari]
+        buy = {True: mt5.DEAL_TYPE_BUY, False: mt5.DEAL_TYPE_SELL}
+        # acelasi semnal = aceeasi pereche si directie, intrate in acelasi minut
+        frati = [p for p in poz if any(d.symbol == p.symbol and d.type == buy[p.type == mt5.POSITION_TYPE_BUY]
+                                       and abs(d.time - p.time) <= 60 for d in castigate)]
+        return self.pune_be(frati)
 
     def _send_one(self, p):
         if mt5 is None:
