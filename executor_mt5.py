@@ -96,6 +96,30 @@ class Executor:
     risc_mentor = None      # functie: sold -> (procent sau None, cate trade-uri)
     ultimul_risc = None
 
+    def sanatate(self):
+        """Ce il impiedica acum sa puna ordine. Lista goala = totul e bine."""
+        if self.dry or mt5 is None:
+            return []
+        t, a = mt5.terminal_info(), mt5.account_info()
+        if t is None or a is None:
+            try:
+                self.connect()      # MT5 inchis sau delogat: incerc sa-l pornesc la loc
+            except Exception as e:
+                log.warning("MT5: %s", e)
+            t, a = mt5.terminal_info(), mt5.account_info()
+            if t is None or a is None:
+                return ["MT5 e inchis sau delogat"]
+        p = []
+        if not t.connected:
+            p.append("MT5 nu are legatura cu brokerul")
+        if not t.trade_allowed:
+            p.append("butonul Algo Trading din MT5 e oprit")
+        if not a.trade_allowed or not a.trade_expert:
+            p.append("brokerul nu lasa contul sa tranzactioneze")
+        if a.balance <= 0 or a.margin_free < 0.1 * a.balance:
+            p.append(f"aproape nu mai sunt bani liberi in cont (liber {a.margin_free:.2f} din {a.balance:.2f})")
+        return p
+
     def sold(self):
         info = mt5.account_info() if mt5 is not None else None
         return info.balance if info else None

@@ -24,7 +24,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 from dotenv import load_dotenv
-from telethon import TelegramClient, events
+from datetime import timedelta
+from telethon import TelegramClient, events, functions
 
 from parser import parse_signal, is_tradeable
 from ai_parser import read_best
@@ -126,6 +127,63 @@ async def anunta(text):
         log.warning("nu am putut trimite anuntul: %s", e)
 
 
+async def alarma(text):
+    """Ca anunta(), dar ca memento programat peste un minut: la mementouri Telegram suna."""
+    log.warning("ALARMA: %s", text)
+    try:
+        await client.send_message("me", text, schedule=timedelta(seconds=60))
+    except Exception:
+        await anunta(text)
+
+
+PULS = "🔴 COPIATORUL S-A OPRIT"
+
+
+async def puls(la_min=10, dupa_min=30):
+    """Telegram tine un mesaj programat; cat merge botul, il tot aman. Daca moare botul sau VPS-ul, mesajul pleaca singur."""
+    vechi = []
+    try:
+        h = await client(functions.messages.GetScheduledHistoryRequest(peer="me", hash=0))
+        vechi = [m.id for m in h.messages if (getattr(m, "message", "") or "").startswith(PULS)]
+    except Exception as e:
+        log.warning("puls: %s", e)
+    while True:
+        try:
+            m = await client.send_message("me", f"{PULS}\nNu mai raspunde de vreo {dupa_min} minute, deci NU copiaza semnale. "
+                                          "Intra pe VPS: MT5 sa fie deschis si porneste rulare_nonstop.bat.",
+                                          schedule=timedelta(minutes=dupa_min))
+            if vechi:
+                await client(functions.messages.DeleteScheduledMessagesRequest(peer="me", id=vechi))
+            vechi = [m.id]
+        except Exception as e:
+            log.warning("puls: %s", e)
+        await asyncio.sleep(la_min * 60)
+
+
+async def paza_mt5():
+    """MT5 inchis, fara legatura, Algo Trading oprit, cont fara bani: alarma dupa 3 minute, apoi cand isi revine."""
+    de_cate, spus, raport_zi = 0, None, ""
+    while True:
+        try:
+            p = executor.sanatate()
+            de_cate = de_cate + 1 if p else 0
+            if de_cate >= 3 and p != spus:
+                spus = p
+                await alarma("🚨 Botul NU poate intra in trade-uri:\n- " + "\n- ".join(p))
+            elif not p and spus:
+                spus = None
+                await anunta("✅ MT5 merge din nou.")
+            azi = time.strftime("%Y-%m-%d")
+            if time.localtime().tm_hour == 9 and raport_zi != azi:
+                raport_zi = azi
+                c = await asyncio.to_thread(_credit)
+                await anunta("☀️ Botul merge." + (f" Cont: {executor.sold():.2f}." if executor.sold() else "")
+                             + (f" Credit AI: {c:.2f}$." if c is not None else "") + (" PROBLEME: " + "; ".join(p) if p else ""))
+        except Exception as e:
+            log.warning("paza MT5: %s", e)
+        await asyncio.sleep(60)
+
+
 def _e_video(msg):
     return bool(getattr(msg, "video", None) or getattr(msg, "video_note", None))
 
@@ -199,12 +257,12 @@ async def alerta_ai_jos():
         return
     _last_ai_alert = now
     try:
-        await client.send_message(
-            "me",
-            "⚠️ Copiator semnale: AI-ul NU raspunde (cheie/credit/net). "
-            "Am citit semnalul cu regulile de rezerva. Verifica OpenRouter.")
-    except Exception as e:
-        log.warning("nu am putut trimite alerta: %s", e)
+        c = await asyncio.to_thread(_credit)
+    except Exception:
+        c = None
+    motiv = ("S-au terminat banii pe OpenRouter. Pune credit pe openrouter.ai -> Credits." if c is not None and c < 0.5
+             else "Poate fi cheia, netul sau OpenRouter." + (f" Credit ramas: {c:.2f}$." if c is not None else ""))
+    await alarma("🚨 AI-ul NU raspunde, am citit semnalul cu regulile de rezerva. " + motiv)
 
 
 async def citeste(text, imgs):
@@ -340,11 +398,17 @@ async def invata_stil(img, chat=None):
         if not r:
             return
         noi, desch = stil.adauga(r, _sl_lui)
-        bucati = [stil_mentor.text_deschise(desch, CFG["RISK_MAX"])] if desch else []
+        bucati = []
         if desch:
             mesaje, poze = await ce_a_spus(chat)
             for t in desch:
-                de_ce = await asyncio.to_thread(stil_mentor.rationament, dict(t, sl=t.get("sl") or _sl_lui.get(t["symbol"])), mesaje, poze)
+                if not t.get("sl"):      # poza cu MT5 nu arata SL-ul: il caut pe graficul postat inainte
+                    sl = await asyncio.to_thread(stil_mentor.sl_din_grafic, t, mesaje, poze)
+                    if sl:
+                        stil.pune_sl(t, sl, "grafic")
+            bucati.append(stil_mentor.text_deschise(desch, CFG["RISK_MAX"], executor.sold()))
+            for t in desch:
+                de_ce = await asyncio.to_thread(stil_mentor.rationament, t, mesaje, poze)
                 stil.pune_rationament(t, de_ce)
                 if de_ce:
                     bucati.append(f"🧠 {t['symbol']}:\n" + stil_mentor.text_rationament(de_ce))
@@ -376,7 +440,7 @@ async def paza_creditului(prag=3.0):
             c = await asyncio.to_thread(_credit)
             if c is not None and c < prag and time.time() - ultima > 12 * 3600:
                 ultima = time.time()
-                await anunta(f"💳 Mai sunt doar {c:.2f}$ pe OpenRouter. Cand se termina, botul NU mai citeste semnale. "
+                await alarma(f"💳 Mai sunt doar {c:.2f}$ pe OpenRouter. Cand se termina, botul NU mai citeste semnale. "
                              "Pune credit pe openrouter.ai -> Credits.")
         except Exception as e:
             log.warning("nu pot verifica creditul: %s", e)
@@ -455,6 +519,8 @@ def main():
     client.loop.create_task(urmareste_planurile())
     client.loop.create_task(video_recente())
     client.loop.create_task(paza_creditului())
+    client.loop.create_task(puls())
+    client.loop.create_task(paza_mt5())
     client.loop.run_until_complete(previzualizare())
     client.loop.create_task(jurnalul_meu())
     client.run_until_disconnected()

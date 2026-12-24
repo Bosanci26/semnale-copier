@@ -116,14 +116,15 @@ def transcrie(cale, folder):
     return "\n".join(f"[{s['start']:.0f}s] {s['text'].strip()}" for s in d.get("segments") or []) or d.get("text", "")
 
 
-def _intreaba(model, text, imagini, sistem=None):
+def _intreaba(model, text, imagini, sistem=None, efort=None):
     continut = [{"type": "text", "text": text}]
     for t, b64 in imagini:
         continut += [{"type": "text", "text": f"Frame at {t:.0f}s:"},
                      {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}}]
     req = urllib.request.Request(
         ai_parser._chat_url(),
-        data=json.dumps({"model": model, "max_tokens": 6000, "response_format": {"type": "json_object"},
+        data=json.dumps({"model": model, "max_tokens": 3000 if efort else 6000,
+                         **({"reasoning": {"effort": efort}} if efort and "openrouter" in ai_parser._chat_url() else {}), "response_format": {"type": "json_object"},
                          "messages": [{"role": "system", "content": sistem or SISTEM},
                                       {"role": "user", "content": continut}]}).encode(),
         headers={"Authorization": f"Bearer {ai_parser._api_key()}", "Content-Type": "application/json",
