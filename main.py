@@ -299,7 +299,8 @@ async def proceseaza_mesaj(msg):
     _context[:] = [c for c in _context if now - c["t"] <= LEGA_MIN * 60][-3:]
     inainte = list(_context)
     _context.append({"t": now, "text": text, "img": img})
-    log.info("MESAJ NOU%s: %s", " (cu poza)" if img else "", text[:300])
+    log.info("MESAJ NOU%s: %s", " (cu poza)" if img else "",
+             text if len(text) <= 1500 else f"{text[:1500]} [... inca {len(text) - 1500} litere; AI-ul primeste tot mesajul]")
     if img:
         _sarcini.append(asyncio.create_task(invata_stil(img, msg.chat_id)))
 
