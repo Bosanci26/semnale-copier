@@ -57,6 +57,7 @@ CFG = {
     "SYMBOL_SUFFIX": os.environ.get("SYMBOL_SUFFIX", ""),
     "RISK_MIN": os.environ.get("RISK_MIN") or os.environ.get("RISK_PERCENT") or "3",
     "RISK_MAX": os.environ.get("RISK_MAX") or os.environ.get("RISK_PERCENT") or "5",
+    "RISC_CA_EL": os.environ.get("RISC_CA_EL") or "live",
     "FIXED_LOT": os.environ.get("FIXED_LOT") or None,
     "MAX_LOT": os.environ.get("MAX_LOT", "1.0"),
     "MAGIC": os.environ.get("MAGIC", "777001"),
@@ -69,6 +70,7 @@ planuri = Planuri(executor,
                   zile=float(os.environ.get("VIDEO_ZILE") or 3),
                   permite_real=os.environ.get("VIDEO_REAL", "true").lower() == "true")
 stil = stil_mentor.Stil(os.path.join(HERE, "stil.json"))   # cum risca el, din pozele cu contul lui
+executor.risc_mentor = stil.risc_ca_el
 _sl_lui = {}   # simbol -> ultimul SL citit din semnalul lui
 client = TelegramClient(os.path.join(HERE, "sesiune_telegram"), API_ID, API_HASH)
 
@@ -305,6 +307,7 @@ async def proceseaza_mesaj(msg):
     else:
         await anunta(f"✅ {'(simulare) ' if r.get('dry_run') else ''}{descrie(sig)}\n"
                      + "\n".join(f"   {o['lot']} lot -> TP {o['tp']:g}" for o in bune)
+                     + (f"\n   risc {executor.ultimul_risc:g}%" if executor.ultimul_risc else "")
                      + (f"\n⚠️ {len(ordine) - len(bune)} ordine respinse" if len(bune) < len(ordine) else ""))
 
 
@@ -320,6 +323,8 @@ async def invata_stil(img):
             return
         noi, desch = stil.adauga(r, _sl_lui)
         bucati = [stil_mentor.text_deschise(desch, CFG["RISK_MAX"])] if desch else []
+        if desch:
+            bucati.append(stil.text_risc(executor.sold()))
         if noi:
             bucati.append(stil.raport(CFG["RISK_MAX"]))
         if any(bucati):
@@ -342,7 +347,8 @@ async def jurnalul_meu():
             if azi.tm_wday == 6 and azi.tm_hour >= 18 and stil.d["raport_la"] != zi:
                 stil.d["raport_la"] = zi
                 stil.salveaza()
-                await anunta(stil.raport_meu() + "\n\n" + stil.raport(CFG["RISK_MAX"]))
+                await anunta(stil.raport_meu() + "\n\n" + stil.raport(CFG["RISK_MAX"])
+                             + "\n\n" + stil.text_risc(executor.sold()))
         except Exception as e:
             log.warning("jurnalul: %s", e)
 

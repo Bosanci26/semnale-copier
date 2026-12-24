@@ -156,7 +156,7 @@ class Planuri:
         if not ok:
             return False, str(r.get("error") or [o.get("mesaj") for o in r.get("orders", [])])
         return True, (f"✅ Am intrat: {p['side']} {p['symbol']} la ~{pret:g}\n   SL {sl:g} ({de_unde})\n"
-                      + "\n".join(f"   {o['lot']} lot -> TP {o['tp']:g}" for o in ok) + f"\n   risc max {self.risc:g}%")
+                      + "\n".join(f"   {o['lot']} lot -> TP {o['tp']:g}" for o in ok) + f"\n   risc max {getattr(self.ex, 'ultimul_risc', None) or self.risc:g}%")
 
     def intra_acum(self, idee, postat, max_min=30):
         """El intra ACUM (fara zona). Nu intru dintr-o analiza veche, citita la repornire."""

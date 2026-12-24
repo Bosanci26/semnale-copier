@@ -93,6 +93,23 @@ class Executor:
             return 0.0001
         return info.point * (10 if info.digits in (3, 5) else 1)
 
+    risc_mentor = None      # functie: sold -> (procent sau None, cate trade-uri)
+    ultimul_risc = None
+
+    def sold(self):
+        info = mt5.account_info() if mt5 is not None else None
+        return info.balance if info else None
+
+    def _risc_mentor(self):
+        """RISC_CA_EL: live = doar pe contul real; da = si pe demo; nu = niciodata."""
+        mod = str(self.cfg.get("RISC_CA_EL") or "live").lower()
+        if self.risc_mentor is None or self.dry or mt5 is None or mod == "nu":
+            return None
+        info = mt5.account_info()
+        if not info or (mod != "da" and info.trade_mode != mt5.ACCOUNT_TRADE_MODE_REAL):
+            return None
+        return self.risc_mentor(info.balance)[0]
+
     def _risk_pct(self, sig):
         """1 TP = min (3%), 2-3 TP = mijloc (4%), 4+ TP = max (5%), impartit egal pe TP-uri:
         la 5 TP-uri fiecare inchide cate 1%. Semnal riscant = mereu min."""
@@ -229,6 +246,10 @@ class Executor:
                 return {"error": "SL/TP pe dos"}
 
         rp = risk_pct if risk_pct is not None else self._risk_pct(sig)
+        ca_el = self._risc_mentor()
+        if ca_el:
+            rp = ca_el
+        self.ultimul_risc = rp
         log.info("Risc ales: %.1f%% (semnal evaluat ca risc=%s)", rp, sig.get("risk") or "necunoscut")
         loturi = self._loturi(bsymbol, side, ref, sl, rp, len(tps))
         if not loturi:

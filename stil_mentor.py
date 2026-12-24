@@ -11,6 +11,7 @@ import ai_parser
 import video_plan
 
 log = logging.getLogger("stil")
+MIN_TRADEURI = 3   # sub atatea nu-i copiez riscul
 SISTEM = (
     "You read screenshots of a MetaTrader account and output ONLY strict JSON. Copy digits exactly, never guess. "
     "If the image is a chart, a person, anything that is not an account/positions/history screen: {\"is_account\": false}. "
@@ -104,7 +105,7 @@ def citeste(img):
             sigur = _iese_socoteala(t) or _acord(t["profit"], (kb.get(_cheie(t)) or {}).get("profit")) is not None
         inainte = sold - t["profit"] if sigur and sold is not None else None
         if sigur and t["kind"] == "trade":
-            inchise.append(dict(t, pct=round(t["profit"] / inainte * 100, 2) if inainte and inainte > 0 else None))
+            inchise.append(dict(t, inainte=inainte, pct=round(t["profit"] / inainte * 100, 2) if inainte and inainte > 0 else None))
         sold = inainte
     return {"balance": bal, "deschise": deschise, "inchise": inchise[::-1]}
 
@@ -128,6 +129,8 @@ class Stil:
                 self.d.update(json.load(open(cale, encoding="utf-8")))
             except ValueError:
                 log.warning("stil.json stricat, incep de la zero")
+        # prima intrare vazuta pe challenge-ul de 500 (poza din 23 dec 2026, SL-ul din desenul lui)
+        self.d.setdefault("riscuri", [{"simbol": "NZDJPY", "sens": "BUY", "intrari": [86.922], "sold": 518.65, "risc": 19.1}])
         self.salveaza()   # tin minte de cand am inceput, si dupa repornire
 
     def salveaza(self):
@@ -149,14 +152,52 @@ class Stil:
                 self.d["inchise"][k] = t
                 if vechi is None:
                     noi.append(t)
+                # pierdere luata: chiar atat a riscat (daca nu-i stiam deja riscul de la intrare)
+                if t["pct"] is not None and t["pct"] <= -2:
+                    self._noteaza(t["symbol"], t["side"], [t["entry"]], t["inainte"], -t["pct"], pierdere=True)
         for t in r["deschise"]:
             k = _cheie(dict(t, exit=None))
             t = dict(t, balance=r["balance"], risc=risc_deschis(t, r["balance"], (sl_uri or {}).get(t["symbol"])))
-            if k not in self.d["deschise"]:
+            vechi = self.d["deschise"].get(k)
+            if vechi is None:
                 desch.append(t)
+            elif vechi.get("risc"):
+                t["risc"], t["balance"] = vechi["risc"], vechi["balance"]   # SL mutat pe zero nu sterge riscul de la intrare
             self.d["deschise"][k] = t
+        # mai multe pozitii pe aceeasi pereche = un singur trade, riscul se aduna
+        grup = {}
+        for t in r["deschise"]:
+            grup.setdefault((t["symbol"], t["side"]), []).append(self.d["deschise"][_cheie(dict(t, exit=None))])
+        for (sim, sens), ts in grup.items():
+            if all(t.get("risc") for t in ts):
+                self._noteaza(sim, sens, [t["entry"] for t in ts], ts[0]["balance"], sum(t["risc"] for t in ts))
         self.salveaza()
         return noi, desch
+
+    def _noteaza(self, simbol, sens, intrari, sold, risc, pierdere=False):
+        if not sold or not 0.5 <= risc <= 40:   # peste 40% e aproape sigur citit gresit
+            return
+        for x in self.d["riscuri"]:
+            if (x["simbol"], x["sens"]) == (simbol, sens) and set(x["intrari"]) & set(intrari):
+                if not pierdere:
+                    x["intrari"] = sorted(set(x["intrari"]) | set(intrari))
+                    x["risc"] = round(max(x["risc"], risc), 1)
+                return
+        self.d["riscuri"].append({"simbol": simbol, "sens": sens, "intrari": intrari, "sold": sold, "risc": round(risc, 1)})
+
+    def risc_ca_el(self, sold):
+        """(cat a riscat el cand contul lui era ca al tau, din cate trade-uri). Sub 3 trade-uri = (None, n)."""
+        r = [x["risc"] for x in self.d["riscuri"] if sold / 2 <= x["sold"] <= sold * 2]
+        return (round(median(r), 1) if len(r) >= MIN_TRADEURI else None), len(r)
+
+    def text_risc(self, sold):
+        if not sold:
+            return ""
+        pct, n = self.risc_ca_el(sold)
+        s = f"🎯 Cand contul lui era ca al tau ({sold / 2:.0f}-{sold * 2:.0f}): "
+        if pct is None:
+            return s + f"am vazut {n} din {MIN_TRADEURI} trade-uri de care am nevoie."
+        return s + f"risca {pct:g}% pe trade (din {n} trade-uri). Atat vei risca si tu pe contul real."
 
     def ale_mele_noi(self, trades):
         """Trade-urile noastre (bot sau puse de mana) inchise de la ultima verificare."""
