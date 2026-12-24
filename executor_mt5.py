@@ -101,8 +101,8 @@ class Executor:
         return info.balance if info else None
 
     def _risc_mentor(self):
-        """RISC_CA_EL: live = doar pe contul real; da = si pe demo; nu = niciodata."""
-        mod = str(self.cfg.get("RISC_CA_EL") or "live").lower()
+        """RISC_CA_EL: nu = doar observ (implicit); live = il copiez pe contul real; da = si pe demo."""
+        mod = str(self.cfg.get("RISC_CA_EL") or "nu").lower()
         if self.risc_mentor is None or self.dry or mt5 is None or mod == "nu":
             return None
         info = mt5.account_info()

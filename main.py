@@ -11,6 +11,8 @@ Setarile vin din .env (vezi .env.example). CHEILE NU se scriu in cod.
 
 import os
 import re
+import json
+import urllib.request
 import sys
 import time
 import base64
@@ -29,6 +31,7 @@ from ai_parser import read_best
 from executor_mt5 import Executor
 from planuri import Planuri
 import video_plan
+import ai_parser
 import stil_mentor
 
 load_dotenv(os.path.join(HERE, ".env"), override=True)
@@ -57,7 +60,7 @@ CFG = {
     "SYMBOL_SUFFIX": os.environ.get("SYMBOL_SUFFIX", ""),
     "RISK_MIN": os.environ.get("RISK_MIN") or os.environ.get("RISK_PERCENT") or "3",
     "RISK_MAX": os.environ.get("RISK_MAX") or os.environ.get("RISK_PERCENT") or "5",
-    "RISC_CA_EL": os.environ.get("RISC_CA_EL") or "live",
+    "RISC_CA_EL": os.environ.get("RISC_CA_EL") or "nu",
     "FIXED_LOT": os.environ.get("FIXED_LOT") or None,
     "MAX_LOT": os.environ.get("MAX_LOT", "1.0"),
     "MAGIC": os.environ.get("MAGIC", "777001"),
@@ -240,7 +243,7 @@ async def proceseaza_mesaj(msg):
     _context.append({"t": now, "text": text, "img": img})
     log.info("MESAJ NOU%s: %s", " (cu poza)" if img else "", text[:300])
     if img:
-        _sarcini.append(asyncio.create_task(invata_stil(img)))
+        _sarcini.append(asyncio.create_task(invata_stil(img, msg.chat_id)))
 
     # "am deschis si eu setup-ul de pe NZDJPY": ordinul care astepta intra acum la piata
     if re.search(r"\bam\s+(deschis|intrat|activat|bagat)\b", text, re.I) and not re.search(r"\bSL\b", text, re.I):
@@ -315,7 +318,22 @@ _sarcini = []
 ASTEAPTA_SEC = float(os.environ.get("ASTEAPTA_SEC") or 40)
 
 
-async def invata_stil(img):
+async def ce_a_spus(chat, ore=48, maxim=25):
+    """Mesajele si graficele lui de dinaintea tranzactiei."""
+    mesaje, poze = [], []
+    if chat is None:
+        return mesaje, poze
+    async for m in client.iter_messages(chat, limit=maxim):
+        if time.time() - m.date.timestamp() > ore * 3600:
+            break
+        if m.message:
+            mesaje.append(m.message[:600])
+        if len(poze) < 3 and (i := await _imagine(m)):
+            poze.append(i)
+    return mesaje[::-1], poze[::-1]
+
+
+async def invata_stil(img, chat=None):
     """In spate, sa nu intarzie intrarea in trade."""
     try:
         r = await asyncio.to_thread(stil_mentor.citeste, img)
@@ -324,6 +342,12 @@ async def invata_stil(img):
         noi, desch = stil.adauga(r, _sl_lui)
         bucati = [stil_mentor.text_deschise(desch, CFG["RISK_MAX"])] if desch else []
         if desch:
+            mesaje, poze = await ce_a_spus(chat)
+            for t in desch:
+                de_ce = await asyncio.to_thread(stil_mentor.rationament, dict(t, sl=t.get("sl") or _sl_lui.get(t["symbol"])), mesaje, poze)
+                stil.pune_rationament(t, de_ce)
+                if de_ce:
+                    bucati.append(f"🧠 {t['symbol']}:\n" + stil_mentor.text_rationament(de_ce))
             bucati.append(stil.text_risc(executor.sold()))
         if noi:
             bucati.append(stil.raport(CFG["RISK_MAX"]))
@@ -331,6 +355,32 @@ async def invata_stil(img):
             await anunta("\n\n".join(b for b in bucati if b))
     except Exception as e:
         log.warning("nu am putut citi stilul din poza: %s", e)
+
+
+def _credit():
+    """Cati $ mai sunt pe OpenRouter (None = nu pot afla)."""
+    if "openrouter" not in os.environ.get("AI_BASE_URL", ""):
+        return None
+    req = urllib.request.Request("https://openrouter.ai/api/v1/credits",
+                                 headers={"Authorization": f"Bearer {ai_parser._api_key()}"})
+    with urllib.request.urlopen(req, timeout=20, context=ai_parser._SSL_CTX) as r:
+        d = json.loads(r.read())["data"]
+    return d["total_credits"] - d["total_usage"]
+
+
+async def paza_creditului(prag=3.0):
+    """Fara credit nu mai citeste semnale: anunt din timp, cel mult o data la 12 ore."""
+    ultima = 0
+    while True:
+        try:
+            c = await asyncio.to_thread(_credit)
+            if c is not None and c < prag and time.time() - ultima > 12 * 3600:
+                ultima = time.time()
+                await anunta(f"💳 Mai sunt doar {c:.2f}$ pe OpenRouter. Cand se termina, botul NU mai citeste semnale. "
+                             "Pune credit pe openrouter.ai -> Credits.")
+        except Exception as e:
+            log.warning("nu pot verifica creditul: %s", e)
+        await asyncio.sleep(1800)
 
 
 async def jurnalul_meu():
@@ -349,6 +399,8 @@ async def jurnalul_meu():
                 stil.salveaza()
                 await anunta(stil.raport_meu() + "\n\n" + stil.raport(CFG["RISK_MAX"])
                              + "\n\n" + stil.text_risc(executor.sold()))
+                if stil.jurnal():
+                    await anunta(stil.jurnal()[:4000])
         except Exception as e:
             log.warning("jurnalul: %s", e)
 
@@ -371,7 +423,7 @@ async def analizeaza_poza(msg, text, imgs):
         await raporteaza("🖼 Analiza din poza", r, planuri.adauga(r["planuri"], msg.id, msg.date.timestamp()), msg)
 
 
-async def previzualizare(n=25):
+async def previzualizare(n=3):   # fiecare mesaj costa doua intrebari la AI
     """La pornire, citeste ultimele mesaje (text SI poze) si arata ce a inteles - FARA sa execute."""
     log.info("--- Previzualizare ultimele %d mesaje (NU execut, doar arat ce citesc) ---", n)
     gasite = 0
@@ -402,6 +454,7 @@ def main():
     client.start()
     client.loop.create_task(urmareste_planurile())
     client.loop.create_task(video_recente())
+    client.loop.create_task(paza_creditului())
     client.loop.run_until_complete(previzualizare())
     client.loop.create_task(jurnalul_meu())
     client.run_until_disconnected()
