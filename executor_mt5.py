@@ -9,7 +9,9 @@ IMPORTANT:
 """
 
 import math
+import time
 import logging
+from datetime import datetime
 
 log = logging.getLogger("executor")
 
@@ -275,6 +277,38 @@ class Executor:
                           "entry": None, "sl": o0.sl, "sl_pips": None, "tps": [o.tp for o in ord_], "risk": None})
         r["symbol"] = o0.symbol
         return r
+
+    def inchise(self, de_la):
+        """Toate trade-urile inchise pe cont de la `de_la` (secunde), cu % din soldul de dinainte."""
+        if mt5 is None:
+            return []
+        zi = 86400
+        deals = mt5.history_deals_get(datetime.fromtimestamp(de_la - 90 * zi), datetime.fromtimestamp(time.time() + 2 * zi))
+        info = mt5.account_info()
+        if not deals or info is None:
+            return []
+        net = lambda d: d.profit + d.swap + d.commission + getattr(d, "fee", 0)
+        deals = sorted(deals, key=lambda d: d.time_msc)
+        sold, inainte = info.balance, {}
+        for d in reversed(deals):          # soldul de dinaintea fiecarei miscari, mergand inapoi
+            sold -= net(d)
+            inainte[d.ticket] = sold
+        deschise = {p.ticket for p in (mt5.positions_get() or [])}
+        poz = {}
+        for d in deals:
+            if d.position_id and d.type in (mt5.DEAL_TYPE_BUY, mt5.DEAL_TYPE_SELL):
+                poz.setdefault(d.position_id, []).append(d)
+        out = []
+        for pid, ds in poz.items():
+            intrari = [d for d in ds if d.entry == mt5.DEAL_ENTRY_IN]
+            # ora serverului e inaintea UTC cu 2-3 h, deci las o marja
+            if pid in deschise or not intrari or len(ds) == len(intrari) or ds[-1].time < de_la:
+                continue
+            profit, baza = sum(net(d) for d in ds), inainte[intrari[0].ticket]
+            out.append({"id": pid, "symbol": ds[0].symbol.upper(), "lots": round(sum(d.volume for d in intrari), 2),
+                        "side": "BUY" if intrari[0].type == mt5.DEAL_TYPE_BUY else "SELL", "profit": round(profit, 2),
+                        "pct": round(profit / baza * 100, 2) if baza > 0 else None})
+        return out
 
     def _send_one(self, p):
         if mt5 is None:

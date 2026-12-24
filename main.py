@@ -29,6 +29,7 @@ from ai_parser import read_best
 from executor_mt5 import Executor
 from planuri import Planuri
 import video_plan
+import stil_mentor
 
 load_dotenv(os.path.join(HERE, ".env"), override=True)
 
@@ -67,6 +68,8 @@ planuri = Planuri(executor,
                   risc=float(os.environ.get("RISK_VIDEO") or CFG["RISK_MAX"]),
                   zile=float(os.environ.get("VIDEO_ZILE") or 3),
                   permite_real=os.environ.get("VIDEO_REAL", "true").lower() == "true")
+stil = stil_mentor.Stil(os.path.join(HERE, "stil.json"))   # cum risca el, din pozele cu contul lui
+_sl_lui = {}   # simbol -> ultimul SL citit din semnalul lui
 client = TelegramClient(os.path.join(HERE, "sesiune_telegram"), API_ID, API_HASH)
 
 # --- protectie la dubluri (acelasi semnal postat/forwardat de 2 ori) ---
@@ -234,6 +237,8 @@ async def proceseaza_mesaj(msg):
     inainte = list(_context)
     _context.append({"t": now, "text": text, "img": img})
     log.info("MESAJ NOU%s: %s", " (cu poza)" if img else "", text[:300])
+    if img:
+        _sarcini.append(asyncio.create_task(invata_stil(img)))
 
     # "am deschis si eu setup-ul de pe NZDJPY": ordinul care astepta intra acum la piata
     if re.search(r"\bam\s+(deschis|intrat|activat|bagat)\b", text, re.I) and not re.search(r"\bSL\b", text, re.I):
@@ -282,6 +287,8 @@ async def proceseaza_mesaj(msg):
         log.info("DUPLICAT - nu intru din nou.")
         return
     _context.clear()
+    if sig.get("sl"):
+        _sl_lui[sig["symbol"]] = sig["sl"]
     if planuri.anuleaza(sig["symbol"], "inlocuit de semnal scris"):
         log.info("Planul din analiza pe %s cade: am semnal.", sig["symbol"])
     sig["asteapta"] = bool(re.search(r"a[sșş]tept|limit|pending|(c[aâ]nd|dac[aă])\s+(ajunge|pre[tțţ]ul)", tot_text, re.I))
@@ -303,6 +310,41 @@ async def proceseaza_mesaj(msg):
 
 _sarcini = []
 ASTEAPTA_SEC = float(os.environ.get("ASTEAPTA_SEC") or 40)
+
+
+async def invata_stil(img):
+    """In spate, sa nu intarzie intrarea in trade."""
+    try:
+        r = await asyncio.to_thread(stil_mentor.citeste, img)
+        if not r:
+            return
+        noi, desch = stil.adauga(r, _sl_lui)
+        bucati = [stil_mentor.text_deschise(desch, CFG["RISK_MAX"])] if desch else []
+        if noi:
+            bucati.append(stil.raport(CFG["RISK_MAX"]))
+        if any(bucati):
+            await anunta("\n\n".join(b for b in bucati if b))
+    except Exception as e:
+        log.warning("nu am putut citi stilul din poza: %s", e)
+
+
+async def jurnalul_meu():
+    """Trade-urile tale inchise (bot sau de mana), pe loc; duminica seara, tu fata de el."""
+    while True:
+        await asyncio.sleep(60)
+        try:
+            for t in stil.ale_mele_noi(executor.inchise(stil.d["start"])):
+                pct = f" ({t['pct']:+.1f}% din cont)" if t["pct"] is not None else ""
+                await anunta(f"{'🟢' if t['profit'] > 0 else '🔴'} S-a inchis {t['side']} {t['symbol']} "
+                             f"{t['lots']:g} loturi: {t['profit']:+.2f}{pct}")
+            azi = time.localtime()
+            zi = time.strftime("%Y-%m-%d", azi)
+            if azi.tm_wday == 6 and azi.tm_hour >= 18 and stil.d["raport_la"] != zi:
+                stil.d["raport_la"] = zi
+                stil.salveaza()
+                await anunta(stil.raport_meu() + "\n\n" + stil.raport(CFG["RISK_MAX"]))
+        except Exception as e:
+            log.warning("jurnalul: %s", e)
 
 
 async def dupa_pauza(intrare, msg, text, imgs):
@@ -355,6 +397,7 @@ def main():
     client.loop.create_task(urmareste_planurile())
     client.loop.create_task(video_recente())
     client.loop.run_until_complete(previzualizare())
+    client.loop.create_task(jurnalul_meu())
     client.run_until_disconnected()
 
 
