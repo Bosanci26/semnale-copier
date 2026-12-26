@@ -61,6 +61,9 @@ CFG = {
     "SYMBOL_SUFFIX": os.environ.get("SYMBOL_SUFFIX", ""),
     "RISK_MIN": os.environ.get("RISK_MIN") or os.environ.get("RISK_PERCENT") or "3",
     "RISK_MAX": os.environ.get("RISK_MAX") or os.environ.get("RISK_PERCENT") or "5",
+    "RISK_ALT": os.environ.get("RISK_ALT") or "3",     # trade-uri straine (forward / alti admini)
+    "MAX_ALT": os.environ.get("MAX_ALT") or "3",
+    "STOP_SL": os.environ.get("STOP_SL") or "2",
     "RISC_CA_EL": os.environ.get("RISC_CA_EL") or "nu",
     "FIXED_LOT": os.environ.get("FIXED_LOT") or None,
     "MAX_LOT": os.environ.get("MAX_LOT", "1.0"),
@@ -197,7 +200,7 @@ async def proceseaza_video(msg):
         with tempfile.TemporaryDirectory() as d:
             cale = await client.download_media(msg, os.path.join(d, "video.mp4"))
             r = await asyncio.to_thread(video_plan.analizeaza, cale, msg.message or "")
-        noi = planuri.adauga(r["planuri"], msg.id, msg.date.timestamp())
+        noi = planuri.adauga(r["planuri"], msg.id, msg.date.timestamp(), (await al_cui(msg))[0])
     except Exception as e:
         log.exception("video neanalizat")
         await anunta(f"⚠️ Nu am putut analiza video-ul de pe War Zone: {e}")
@@ -207,15 +210,17 @@ async def proceseaza_video(msg):
 
 
 async def raporteaza(titlu, r, noi, msg):
-    linii = [titlu, r["rezumat"], ""]
+    cui, nume = await al_cui(msg)
+    linii = [titlu + ("" if cui == "dani" else f" (de la {nume}, strain)"), r["rezumat"], ""]
+    risc = planuri.risc if cui == "dani" else float(CFG["RISK_ALT"])
     for p in noi:
         ce = (p["stare"] if p["stare"] != "asteapta" else
-              f"intru singur, risc {planuri.risc:g}%" if p["auto"] else f"doar alerta ({p['motiv']})")
+              f"intru singur, risc {risc:g}%" if p["auto"] else f"doar alerta ({p['motiv']})")
         linii.append(f"• {p['side']} {p['symbol']} zona {p['lo']:g}-{p['hi']:g} | SL {p['sl'] or 'dupa ultimul swing'} | "
                      f"TP {', '.join(f'{t:g}' for t in p['tps']) or '?'}\n   -> {ce}")
     for i in r["idei"]:
         if i["auto"] and i["symbol"] not in {p["symbol"] for p in noi}:
-            ok, ce = planuri.intra_acum(i, msg.date.timestamp())
+            ok, ce = planuri.intra_acum(dict(i, sursa=cui), msg.date.timestamp())
             if ok:   # textul/poza lui de dupa, pe acelasi trade, sa nu intre a doua oara
                 _vazute.append((time.time(), {"symbol": i["symbol"], "side": i["side"], "sl": None}))
             linii.append(f"💡 {video_plan.text_idee(i)}\n{ce if ok else '   -> NU am intrat: ' + ce}")
@@ -290,22 +295,78 @@ SIMBOLURI = {a + b for a in _V for b in _V if a != b} | {
     "XAUUSD", "XAGUSD", "GOLD", "AUR", "XAU", "US30", "NAS100", "US100", "US500", "UK100", "GER40", "BTCUSD"}
 
 
+_A_INTRAT = re.compile(r"\bam\s+(deschis|intrat|activat|b[aă]gat)\b|\b(intru|intr[aă]m)\s+[sș]i\s+(eu|noi)\b", re.I)
+_N_A_INTRAT = re.compile(r"\b(nu|n-am|dac[aă]|c[aâ]nd)\b[^.\n]{0,15}\b(am|intru|intr[aă]m)\b", re.I)
+DANI = (os.environ.get("DANI_NUME") or "dani").lower()
+_roluri = {}      # id expeditor -> e proprietarul grupului?
+_simbol_msg = {}  # id mesaj -> perechea semnalului, pentru raspunsurile lui de mai tarziu
+
+
+def _nume(x):
+    return " ".join(str(v) for v in (getattr(x, k, None) for k in ("first_name", "last_name", "title", "username")) if v)
+
+
+def _e_dani(nume):
+    return re.search(rf"\b{re.escape(DANI)}", nume or "", re.I) is not None
+
+
+async def al_cui(msg):
+    """("dani", nume) daca e scris de el; ("alt", nume) la forward de la altcineva sau alt admin. Nesigur = strain."""
+    try:
+        f = getattr(msg, "fwd_from", None)
+        if f:
+            fw = msg.forward
+            sursa = getattr(fw, "sender", None) or getattr(fw, "chat", None) if fw else None
+            nume = _nume(sursa) or getattr(f, "from_name", None) or "necunoscut"
+            al_lui = getattr(fw, "sender_id", None) is not None and fw.sender_id == msg.sender_id
+            return ("dani" if al_lui or _e_dani(nume) else "alt"), nume
+        cine = await msg.get_sender()
+        nume = " ".join(x for x in (_nume(cine), getattr(msg, "post_author", None)) if x) or "necunoscut"
+        if _e_dani(nume):
+            return "dani", nume
+        if msg.sender_id not in _roluri:
+            _roluri[msg.sender_id] = bool((await client.get_permissions(msg.chat_id, msg.sender_id)).is_creator)
+        return ("dani" if _roluri[msg.sender_id] else "alt"), nume
+    except Exception as e:
+        log.warning("nu stiu al cui e mesajul: %s", e)
+        return "alt", "necunoscut"
+
+
+async def simbol_din_raspuns(msg):
+    """Raspunde la un mesaj de-al lui ("BE aici"): perechea e cea din mesajul acela."""
+    if not getattr(msg, "reply_to", None):
+        return None
+    rid = getattr(msg.reply_to, "reply_to_msg_id", None)
+    if rid in _simbol_msg:
+        return _simbol_msg[rid]
+    try:
+        m = await msg.get_reply_message()
+        return simbolul(m.message or "") if m else None
+    except Exception:
+        return None
+
+
 async def proceseaza_mesaj(msg):
     text = (msg.message or "").strip()
     img = await _imagine(msg)
     if not text and not img:
         return
     now = time.time()
-    _context[:] = [c for c in _context if now - c["t"] <= LEGA_MIN * 60][-3:]
+    cui, nume = await al_cui(msg)
+    # un forward si vorbele lui Dani de dupa nu sunt acelasi semnal
+    _context[:] = [c for c in _context if now - c["t"] <= LEGA_MIN * 60 and c.get("cui", cui) == cui][-3:]
     inainte = list(_context)
-    _context.append({"t": now, "text": text, "img": img})
-    log.info("MESAJ NOU%s: %s", " (cu poza)" if img else "",
+    _context.append({"t": now, "text": text, "img": img, "cui": cui})
+    log.info("MESAJ NOU de la %s [%s]%s: %s", nume, "Dani" if cui == "dani" else "strain", " (cu poza)" if img else "",
              text if len(text) <= 1500 else f"{text[:1500]} [... inca {len(text) - 1500} litere; AI-ul primeste tot mesajul]")
-    if img:
+    despre = text      # textul cu perechea din mesajul la care raspunde
+    if text and simbolul(text) is None and (sr := await simbol_din_raspuns(msg)):
+        despre = f"{text} [{sr}]"
+    if img and cui == "dani":
         _sarcini.append(asyncio.create_task(invata_stil(img, msg.chat_id)))
 
     try:
-        if text and await be_cerut_de_el(text):
+        if text and await be_cerut_de_el(despre, cui):
             _context.clear()
             return
     except Exception as e:
@@ -313,7 +374,7 @@ async def proceseaza_mesaj(msg):
         await alarma(f"⚠️ El a cerut BE, dar nu am putut muta SL-ul: {e}. Muta-l tu.")
 
     try:
-        if text and await inchidere_ceruta(text):
+        if text and await inchidere_ceruta(despre, cui):
             _context.clear()
             return
     except Exception as e:
@@ -321,14 +382,22 @@ async def proceseaza_mesaj(msg):
         await alarma(f"⚠️ El a scris de inchidere, dar a aparut o eroare: {e}. Uita-te tu.")
 
     # "am deschis si eu setup-ul de pe NZDJPY": ordinul care astepta intra acum la piata
-    if re.search(r"\bam\s+(deschis|intrat|activat|bagat)\b", text, re.I) and not re.search(r"\bSL\b", text, re.I):
-        sym = next((x for x in re.findall(r"[A-Z0-9]+", text.upper().replace("/", "")) if x in SIMBOLURI), None)
-        r = executor.confirmat_de_el({"GOLD": "XAUUSD", "AUR": "XAUUSD", "XAU": "XAUUSD"}.get(sym, sym))
+    if (cui == "dani" and _A_INTRAT.search(text) and not _N_A_INTRAT.search(text) and not re.search(r"\bSL\b", text, re.I)):
+        sym = simbolul(despre)
+        r = executor.confirmat_de_el(sym)
         if r is not None:
             bune = [o for o in r.get("orders") or [] if o.get("ok")]
-            await anunta(f"✅ A intrat si el: am trecut {r['symbol']} de pe asteptare pe intrare la piata ({len(bune)} ordine)."
-                         if bune else f"⚠️ A intrat si el pe {r['symbol']}, dar intrarea noastra NU a mers: "
+            await anunta(f"✅ A intrat si Dani: am trecut {r['symbol'].upper()} de pe asteptare pe intrare la piata ({len(bune)} ordine)."
+                         if bune else f"⚠️ A intrat si Dani pe {r['symbol'].upper()}, dar intrarea noastra NU a mers: "
                                       f"{r.get('error') or r.get('orders')}")
+            _context.clear()
+            return
+        r = executor.trece_la_dani(sym)
+        if r is not None:
+            bune = [o for o in r.get("orders") or [] if o.get("ok")]
+            await anunta(f"✅ A intrat si Dani pe {r['symbol'].upper()}: "
+                         + (f"am completat riscul pana la {CFG['RISK_MAX']}% ({sum(o['lot'] for o in bune):g} loturi in plus)." if bune
+                            else f"nu am marit pozitia: {r.get('error') or r.get('orders')}."))
             _context.clear()
             return
 
@@ -363,8 +432,17 @@ async def proceseaza_mesaj(msg):
     if sig.get("needs_review"):
         await anunta(f"🔎 Semnal citit DIFERIT de cele doua modele, nu intru: {descrie(sig)}. Uita-te tu pe grup.")
         return
+    sig["sursa"] = cui
+    _simbol_msg[msg.id] = sig["symbol"]
     if e_duplicat(sig):
-        log.info("DUPLICAT - nu intru din nou.")
+        r = executor.trece_la_dani(sig["symbol"]) if cui == "dani" else None
+        if r is not None:
+            n = sum(1 for o in r["orders"] if o.get("ok"))
+            await anunta(f"✅ {sig['symbol']}: il aveam deja de la altcineva, acum l-a dat si Dani. "
+                         + (f"Am completat riscul ({n} ordine)." if n else f"Nu am marit: {r.get('error')}."))
+        else:
+            log.info("DUPLICAT - nu intru din nou.")
+        _context.clear()
         return
     _context.clear()
     if sig.get("sl"):
@@ -380,10 +458,12 @@ async def proceseaza_mesaj(msg):
     ordine = r.get("orders") or []
     bune = [o for o in ordine if o.get("ok") or r.get("dry_run")]
     if not bune:
+        _vazute[:] = [v for v in _vazute if v[1] is not sig]   # n-am intrat: daca il da si Dani, nu e dublura
         motiv = r.get("error") or "; ".join(str(o.get("mesaj")) for o in ordine)
         await anunta(f"⚠️ NU am intrat: {descrie(sig)}\nMotiv: {motiv}")
     else:
         await anunta(f"✅ {'(simulare) ' if r.get('dry_run') else ''}{descrie(sig)}\n"
+                     + f"   de la: {'Dani' if cui == 'dani' else nume + ' (strain)'}\n"
                      + "\n".join(f"   {o['lot']} lot -> TP {o['tp']:g}" for o in bune)
                      + (f"\n   risc {executor.ultimul_risc:g}%" if executor.ultimul_risc else "")
                      + (f"\n⚠️ {len(ordine) - len(bune)} ordine respinse" if len(bune) < len(ordine) else ""))
@@ -471,6 +551,25 @@ def text_be(rez, motiv):
     return "\n".join(L)
 
 
+async def paza_stop():
+    """2 SL la rand: sterge ordinele care asteapta (altfel ar intra singure) si te anunta. Maine porneste la loc."""
+    anuntat = False
+    while True:
+        try:
+            oprit = executor.oprit_azi()
+            if oprit:
+                n, rau = executor.anuleaza_asteptari()
+                if not anuntat:
+                    await alarma(f"🛑 {CFG['STOP_SL']} SL la rand. Nu mai intru in nimic azi, incep iar maine."
+                                 + (f" Am sters {n} ordine in asteptare." if n else "")
+                                 + (f" ⚠️ {rau} ordine NU s-au putut sterge, sterge-le tu." if rau else "")
+                                 + " Trade-urile deschise raman cu SL si TP.")
+            anuntat = oprit
+        except Exception as e:
+            log.warning("paza stop: %s", e)
+        await asyncio.sleep(5)
+
+
 async def paza_be():
     """TP1 luat -> restul semnalului pe BE."""
     esuate = {}
@@ -499,7 +598,7 @@ def simbolul(text):
     return {"GOLD": "XAUUSD", "AUR": "XAUUSD", "XAU": "XAUUSD"}.get(sym, sym)
 
 
-async def be_cerut_de_el(text):
+async def be_cerut_de_el(text, cui="dani"):
     """"SL la BE" sau "TP1 atins". Intoarce True daca mesajul era doar despre asta."""
     cere, atins = bool(_BE.search(text)), bool(_TP1.search(text) and _ATINS.search(text))
     if not cere and not atins:
@@ -509,7 +608,7 @@ async def be_cerut_de_el(text):
     if all(_NU_ACUM.search(x) for x in linii):
         return False
     sym = simbolul(text)
-    poz = executor.deschise(sym)
+    poz = [p for p in executor.deschise(sym) if cui == "dani" or executor.e_strain(p)]
     if not poz:
         return False
     if sym is None and len({p.symbol for p in poz}) > 1:
@@ -521,15 +620,18 @@ async def be_cerut_de_el(text):
     return cere and not re.search(r"\b(buy|sell|cump[a\u0103]r|v[a\u00e2]nd)", text, re.I)
 
 
+_MUTA = re.compile(r"\b(mut|modific|schimb|trag|ridic|cobor|urc|str[aâ]ng|move)\w*", re.I)
 _INCHIDE = re.compile(r"(\u00eenchi[dsz]|inchi[dsz]|\bclos(e|ed|ing)\b|\bie[sș](im|iti|i[tț]i|it|ire)?\b|\bpar[tț]ial|\bjum[aă]tate|"
                       r"\banul(a|ă|am|ăm|at|ati|a[tț]i|ez)|\bcancel|\bexit\b|\bprofit)", re.I)
 
 
-async def inchidere_ceruta(text):
+async def inchidere_ceruta(text, cui="dani"):
     """"Inchidem", "am inchis", "luam jumatate". True daca mesajul a fost tratat aici."""
-    if not _INCHIDE.search(text):
+    muta = any(_MUTA.search(l) and re.search(r"\d", l) for l in text.splitlines())
+    if not muta and not _INCHIDE.search(text):
         return False
-    poz, ast = executor.deschise(), executor.in_asteptare()
+    # mesajele straine nu ating trade-urile lui Dani si nici pe cele puse de mana
+    poz, ast = ([x for x in l if cui == "dani" or executor.e_strain(x)] for l in (executor.deschise(), executor.in_asteptare()))
     if not poz and not ast:
         return False
     nume = sorted({x.symbol.upper() for x in poz + ast})
@@ -546,16 +648,21 @@ async def inchidere_ceruta(text):
             return True
         sym = nume[0]
     L = []
+    ale_lui = [p for p in executor.deschise(sym) if cui == "dani" or executor.e_strain(p)]
+    if act in ("sl", "tp"):
+        for p, err in executor.muta(ale_lui, **{act: pct}):
+            L.append(f"   {p.symbol.upper()} {p.volume:g}: {act.upper()} mutat la {pct:g}" if err is None
+                     else f"   ⚠️ {p.symbol.upper()} {p.volume:g}: NU am mutat {act.upper()} la {pct:g}, {err}")
     if act in ("close", "cancel"):
-        n, rau = executor.anuleaza_asteptari(sym)
+        n, rau = executor.anuleaza_asteptari(sym, doar_straine=cui != "dani")
         if n:
             L.append(f"   {n} ordine in asteptare sterse")
         if rau:
             L.append(f"   ⚠️ {rau} ordine in asteptare NU s-au putut sterge")
-        if planuri.anuleaza(sym, "el a inchis / anulat"):
+        if cui == "dani" and planuri.anuleaza(sym, "el a inchis / anulat"):
             L.append("   planul urmarit a fost anulat")
     if act in ("close", "part"):
-        for p, vol, err in executor.inchide(executor.deschise(sym), 100 if act == "close" else (pct or 50)):
+        for p, vol, err in executor.inchide(ale_lui, 100 if act == "close" else (pct or 50)):
             L.append(f"   {p.symbol.upper()} {vol:g} din {p.volume:g} loturi inchise" if err is None
                      else f"   ⚠️ {p.symbol.upper()} {p.volume:g}: NU am inchis, {err}")
     if L:
@@ -600,7 +707,7 @@ async def analizeaza_poza(msg, text, imgs):
         await anunta(f"⚠️ Nu am putut analiza poza: {e}")
         return
     if r["planuri"] or r["idei"]:
-        await raporteaza("🖼 Analiza din poza", r, planuri.adauga(r["planuri"], msg.id, msg.date.timestamp()), msg)
+        await raporteaza("🖼 Analiza din poza", r, planuri.adauga(r["planuri"], msg.id, msg.date.timestamp(), (await al_cui(msg))[0]), msg)
 
 
 async def previzualizare(n=3):   # fiecare mesaj costa doua intrebari la AI
@@ -638,6 +745,7 @@ def main():
     client.loop.create_task(puls())
     client.loop.create_task(paza_mt5())
     client.loop.create_task(paza_be())
+    client.loop.create_task(paza_stop())
     client.loop.run_until_complete(previzualizare())
     client.loop.create_task(jurnalul_meu())
     client.run_until_disconnected()

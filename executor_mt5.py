@@ -8,6 +8,8 @@ IMPORTANT:
   - riscul si marimea lotului le regleaza Lucian in .env.
 """
 
+import os
+import json
 import math
 import time
 import logging
@@ -92,6 +94,127 @@ class Executor:
         if not info:
             return 0.0001
         return info.point * (10 if info.digits in (3, 5) else 1)
+
+    # -- regulile lui Lucian (26 dec): Dani = 8% si intra mereu; strain = RISK_ALT, cel mult MAX_ALT deodata;
+    #    STOP_SL pierderi pe SL la rand = gata pe ziua aia --
+    def _registru(self):
+        if not hasattr(self, "_reg"):
+            self._reg_f = self.cfg.get("REGISTRU") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "trades.json")
+            try:
+                self._reg = json.load(open(self._reg_f, encoding="utf-8"))
+            except (OSError, ValueError):
+                self._reg = {}
+        return self._reg
+
+    def _tine_minte(self, tid, sursa):
+        reg = self._registru()
+        reg[tid] = sursa
+        with open(self._reg_f + ".tmp", "w", encoding="utf-8") as f:
+            json.dump(dict(list(reg.items())[-500:]), f)
+        os.replace(self._reg_f + ".tmp", self._reg_f)
+
+    @staticmethod
+    def id_trade(x):
+        """Semnalul din care vine pozitia / ordinul, din comentariul pus de noi ("cp <id> TP1"). None = pus de mana sau vechi."""
+        c = (getattr(x, "comment", "") or "").split()
+        return c[1] if len(c) >= 2 and c[0] == "cp" else None
+
+    def e_strain(self, x):
+        return self._registru().get(self.id_trade(x)) == "alt"
+
+    def straine(self):
+        """Semnalele straine care au acum pozitii deschise sau ordine in asteptare."""
+        return {self.id_trade(x) for x in self.deschise() + self.in_asteptare() if self.e_strain(x)}
+
+    def _ora_server(self):
+        """Ora brokerului; decalajul din ultimul tick, iar cu piata inchisa ramane cel stiut (sau 2 ore)."""
+        t = mt5.symbol_info_tick(self._broker_symbol("EURUSD"))
+        dec = round((t.time - time.time()) / 3600) if t else -1
+        if 0 <= dec <= 4:
+            self._decalaj = dec
+        return time.time() + getattr(self, "_decalaj", 2) * 3600
+
+    def oprit_azi(self):
+        """True daca azi s-au luat STOP_SL stopuri la rand. Un semnal cu mai multe TP-uri = o singura pierdere;
+        iesirea pe BE nu conteaza; un castig sterge numaratoarea."""
+        limita = int(self.cfg.get("STOP_SL") or 2)
+        if self.dry or mt5 is None or limita <= 0:
+            return False
+        zi = 86400
+        azi = self._ora_server() // zi
+        deals = mt5.history_deals_get(datetime.fromtimestamp(time.time() - 90 * zi), datetime.fromtimestamp(time.time() + 2 * zi)) or []
+        intrare = {d.position_id: d for d in deals if d.entry == mt5.DEAL_ENTRY_IN}
+        inca = {p.ticket for p in self.deschise()}
+        info = mt5.account_info()
+        grup = {}
+        for d in deals:
+            i = intrare.get(d.position_id)
+            if i is None:
+                continue
+            g = grup.setdefault(self.id_trade(i) or (i.symbol, i.type, i.time // 60), {"net": 0, "sl": False, "t": 0, "deschis": False})
+            g["net"] += d.profit + d.swap + d.commission + getattr(d, "fee", 0)
+            g["deschis"] |= d.position_id in inca
+            if d.entry == mt5.DEAL_ENTRY_OUT:
+                g["t"] = max(g["t"], d.time)
+                g["sl"] |= d.reason == mt5.DEAL_REASON_SL
+        prag = 0.005 * (info.balance if info else 0)     # sub 0,5% din cont = iesire pe BE
+        rand = 0
+        for g in sorted((g for g in grup.values() if g["t"] // zi == azi and not g["deschis"]), key=lambda g: g["t"]):
+            if g["sl"] and g["net"] < -prag:
+                rand += 1
+                if rand >= limita:
+                    return True
+            elif g["net"] > prag:
+                rand = 0
+        return False
+
+    def trece_la_dani(self, symbol=None):
+        """Era semnal strain si acum a intrat si Dani: nu mai ocupa loc de strain, iar riscul se completeaza pana la al lui Dani.
+        None = nu avem niciun trade strain pe perechea asta."""
+        poz = [p for p in self.deschise(symbol) if self.e_strain(p)]
+        ids = {self.id_trade(p) for p in poz}
+        if len(ids) != 1:
+            return None
+        tid, p0 = ids.pop(), poz[0]
+        self._tine_minte(tid, "dani")
+        s = 1 if p0.type == mt5.POSITION_TYPE_BUY else -1
+        tick = mt5.symbol_info_tick(p0.symbol)
+        acum = (tick.ask if s == 1 else tick.bid) if tick else 0
+        lipsa = self._risk_pct({"tps": [p.tp for p in poz]}) - float(self.cfg.get("RISK_ALT") or 3)
+        dist = s * (p0.price_open - p0.sl) if p0.sl else 0
+        if lipsa <= 0 or dist <= 0 or not acum or not 0 < s * (acum - p0.sl) <= 1.25 * dist:
+            return {"symbol": p0.symbol, "orders": [], "error": "pretul a plecat prea departe sau e deja pe BE, nu mai adaug"}
+        r = self.execute({"symbol": symbol or p0.symbol, "side": "BUY" if s == 1 else "SELL", "order_type": "MARKET", "entry": None,
+                          "sl": p0.sl, "sl_pips": None, "tps": [p.tp for p in poz if p.tp], "risk": None, "sursa": "dani", "id": tid},
+                         risk_pct=lipsa)
+        return dict(r, symbol=p0.symbol)
+
+    def muta(self, pozitii, sl=None, tp=None):
+        """SL / TP nou, cerut de el. La TP cu mai multe pozitii se muta doar ultimul target. Nu largesc niciodata SL-ul."""
+        if tp is not None and pozitii:
+            s = 1 if pozitii[0].type == mt5.POSITION_TYPE_BUY else -1
+            ultim = max(s * p.tp for p in pozitii)
+            pozitii = [p for p in pozitii if s * p.tp == ultim]
+        out = []
+        for p in pozitii:
+            s = 1 if p.type == mt5.POSITION_TYPE_BUY else -1
+            tick = mt5.symbol_info_tick(p.symbol)
+            acum = (tick.bid if s == 1 else tick.ask) if tick else 0
+            nou = sl if sl is not None else tp
+            err = None
+            if not acum or abs(nou / acum - 1) > 0.1:
+                err = f"{nou:g} nu pare pret de {p.symbol.upper()}"
+            elif sl is not None and s * (acum - sl) <= 0 or tp is not None and s * (tp - acum) <= 0:
+                err = f"pretul acum e {acum:g}, nivelul e pe partea gresita"
+            elif sl is not None and p.sl and s * (sl - p.sl) < 0:
+                err = "ar mari riscul peste cel hotarat de tine"
+            if err is None:
+                r = mt5.order_send({"action": mt5.TRADE_ACTION_SLTP, "position": p.ticket, "symbol": p.symbol, "magic": p.magic,
+                                    "sl": sl if sl is not None else p.sl, "tp": tp if tp is not None else p.tp})
+                if r is None or r.retcode != mt5.TRADE_RETCODE_DONE:
+                    err = f"brokerul a refuzat: {getattr(r, 'comment', r)}"
+            out.append((p, err))
+        return out
 
     risc_mentor = None      # functie: sold -> (procent sau None, cate trade-uri)
     ultimul_risc = None
@@ -219,6 +342,12 @@ class Executor:
         bsymbol = self._broker_symbol(sig["symbol"])
         tps = sig["tps"]
         sl = sig["sl"]
+        strain = sig.get("sursa") == "alt"
+        if self.oprit_azi():
+            return {"error": f"{self.cfg.get('STOP_SL') or 2} SL la rand azi, nu mai intru pana maine"}
+        maxim = int(self.cfg.get("MAX_ALT") or 3)
+        if strain and len(self.straine()) >= maxim:
+            return {"error": f"sunt deja {maxim} trade-uri straine deschise (cele ale lui Dani intra in continuare)"}
         side = sig["side"]
         otype = sig["order_type"]
 
@@ -271,7 +400,9 @@ class Executor:
 
         rp = risk_pct if risk_pct is not None else self._risk_pct(sig)
         ca_el = self._risc_mentor()
-        if ca_el:
+        if strain:
+            rp = float(self.cfg.get("RISK_ALT") or 3)
+        elif ca_el:
             rp = ca_el
         self.ultimul_risc = rp
         log.info("Risc ales: %.1f%% (semnal evaluat ca risc=%s)", rp, sig.get("risk") or "necunoscut")
@@ -295,9 +426,14 @@ class Executor:
                          p["idx"], p["side"], p["symbol"], p["lot"], p["entry"], p["sl"], p["tp"])
             return {"dry_run": True, "orders": plan}
 
+        tid = sig.get("id")
+        if not tid:
+            self._nr = max(int(time.time()), getattr(self, "_nr", 0) + 1)     # unic si la doua semnale in aceeasi secunda
+            tid = f"{self._nr:x}"
+            self._tine_minte(tid, "alt" if strain else "dani")
         results = []
         for p in plan:
-            results.append(self._send_one(p))
+            results.append(self._send_one(dict(p, id=tid)))
         return {"dry_run": False, "orders": results}
 
     def confirmat_de_el(self, symbol=None):
@@ -312,6 +448,8 @@ class Executor:
             ord_ = [o for o in ord_ if o.symbol.lower() == bs.lower()]
         if not ord_ or len({o.symbol for o in ord_}) != 1:
             return None
+        if self.oprit_azi():
+            return {"error": "2 SL la rand azi, nu mai intru pana maine", "symbol": ord_[0].symbol}
         o0 = ord_[0]
         buy = o0.type in (mt5.ORDER_TYPE_BUY_LIMIT, mt5.ORDER_TYPE_BUY_STOP)
         for o in ord_:
@@ -319,7 +457,7 @@ class Executor:
             if r is None or r.retcode != mt5.TRADE_RETCODE_DONE:
                 return {"error": "nu am putut sterge ordinul in asteptare", "symbol": o0.symbol}
         r = self.execute({"symbol": symbol or o0.symbol, "side": "BUY" if buy else "SELL", "order_type": "MARKET",
-                          "entry": None, "sl": o0.sl, "sl_pips": None, "tps": [o.tp for o in ord_], "risk": None})
+                          "entry": None, "sl": o0.sl, "sl_pips": None, "tps": [o.tp for o in ord_], "risk": None, "sursa": "dani"})
         r["symbol"] = o0.symbol
         return r
 
@@ -401,13 +539,13 @@ class Executor:
             out.append((p, vol if ok else 0, None if ok else f"brokerul a refuzat: {getattr(r, 'comment', r)}"))
         return out
 
-    def anuleaza_asteptari(self, symbol):
+    def anuleaza_asteptari(self, symbol=None, doar_straine=False):
         """Sterge ordinele botului care inca asteapta pe perechea asta. Intoarce (sterse, esuate)."""
         if self.dry or mt5 is None:
             return 0, 0
-        bs, n, rau = self._broker_symbol(symbol) or symbol, 0, 0
-        for o in mt5.orders_get() or []:
-            if o.magic == int(self.cfg.get("MAGIC", 777001)) and o.symbol.lower() == bs.lower():
+        bs, n, rau = (self._broker_symbol(symbol) or symbol) if symbol else None, 0, 0
+        for o in self.in_asteptare():
+            if (bs is None or o.symbol.lower() == bs.lower()) and (not doar_straine or self.e_strain(o)):
                 r = mt5.order_send({"action": mt5.TRADE_ACTION_REMOVE, "order": o.ticket})
                 if r is not None and r.retcode == mt5.TRADE_RETCODE_DONE:
                     n += 1
@@ -440,7 +578,8 @@ class Executor:
         buy = {True: mt5.DEAL_TYPE_BUY, False: mt5.DEAL_TYPE_SELL}
         # acelasi semnal = aceeasi pereche si directie, intrate in acelasi minut
         frati = [p for p in poz if any(d.symbol == p.symbol and d.type == buy[p.type == mt5.POSITION_TYPE_BUY]
-                                       and abs(d.time - p.time) <= 60 for d in castigate)]
+                                       and (self.id_trade(d) == self.id_trade(p) if self.id_trade(p) and self.id_trade(d)
+                                            else abs(d.time - p.time) <= 60) for d in castigate)]
         return self.pune_be(frati)
 
     def _send_one(self, p):
@@ -462,7 +601,7 @@ class Executor:
             "type": otype, "price": float(price), "sl": float(p["sl"]),
             "tp": float(p["tp"]), "deviation": 20,
             "magic": int(self.cfg.get("MAGIC", 777001)),
-            "comment": f"copier TP{p['idx']}",
+            "comment": f"cp {p.get('id', '0')} TP{p['idx']}",
             "type_time": mt5.ORDER_TIME_GTC,
         }
         moduri = ([mt5.ORDER_FILLING_IOC, mt5.ORDER_FILLING_FOK, mt5.ORDER_FILLING_RETURN] if is_market

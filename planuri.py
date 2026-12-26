@@ -60,11 +60,11 @@ class Planuri:
         return any(b["time"] >= de_la + dec and b["low"] <= p["hi"] and b["high"] >= p["lo"] for b in bare)
 
     # --- adaugare ---
-    def adauga(self, planuri, msg_id, postat):
+    def adauga(self, planuri, msg_id, postat, sursa="dani"):
         """Intoarce planurile noi, cu starea lor."""
         noi = []
         for p in planuri:
-            p = dict(p, msg=msg_id, postat=postat, stare="asteapta")
+            p = dict(p, msg=msg_id, postat=postat, stare="asteapta", sursa=sursa)
             if self.ex.dry or mt5 is None:
                 p["broker"] = p["symbol"]
             else:
@@ -140,6 +140,11 @@ class Planuri:
         """Intrare la piata. Fara SL de la el: dupa ultimul high/low."""
         bs, de_unde = p["broker"], "de la el"
         if mt5.positions_get(symbol=bs):
+            r = self.ex.trece_la_dani(p["symbol"]) if p.get("sursa", "dani") == "dani" else None
+            if r is not None:
+                n = sum(1 for o in r["orders"] if o.get("ok"))
+                return True, f"✅ {p['symbol']}: aveam trade-ul de la altcineva, acum e al lui Dani" + (
+                    f", am completat riscul ({n} ordine)." if n else f". Nu am marit: {r.get('error') or 'ordin respins'}.")
             return False, f"ai deja pozitie deschisa pe {p['symbol']}"
         sl = p["sl"]
         if sl is None:
@@ -151,7 +156,7 @@ class Planuri:
         if not tps:
             return False, "pretul a trecut deja de targeturi"
         r = self.ex.execute({"symbol": p["symbol"], "side": p["side"], "order_type": "MARKET", "entry": None,
-                             "sl": sl, "sl_pips": None, "tps": tps, "risk": "video"}, risk_pct=self.risc)
+                             "sl": sl, "sl_pips": None, "tps": tps, "risk": "video", "sursa": p.get("sursa", "dani")}, risk_pct=self.risc)
         ok = [o for o in r.get("orders", []) if o.get("ok")]
         if not ok:
             return False, str(r.get("error") or [o.get("mesaj") for o in r.get("orders", [])])
