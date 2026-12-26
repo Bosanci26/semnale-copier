@@ -312,6 +312,14 @@ async def proceseaza_mesaj(msg):
         log.exception("BE")
         await alarma(f"⚠️ El a cerut BE, dar nu am putut muta SL-ul: {e}. Muta-l tu.")
 
+    try:
+        if text and await inchidere_ceruta(text):
+            _context.clear()
+            return
+    except Exception as e:
+        log.exception("inchidere")
+        await alarma(f"⚠️ El a scris de inchidere, dar a aparut o eroare: {e}. Uita-te tu.")
+
     # "am deschis si eu setup-ul de pe NZDJPY": ordinul care astepta intra acum la piata
     if re.search(r"\bam\s+(deschis|intrat|activat|bagat)\b", text, re.I) and not re.search(r"\bSL\b", text, re.I):
         sym = next((x for x in re.findall(r"[A-Z0-9]+", text.upper().replace("/", "")) if x in SIMBOLURI), None)
@@ -511,6 +519,48 @@ async def be_cerut_de_el(text):
     if rez:
         await alarma(text_be(rez, "a zis el" if cere else "el zice ca TP1 e atins"))
     return cere and not re.search(r"\b(buy|sell|cump[a\u0103]r|v[a\u00e2]nd)", text, re.I)
+
+
+_INCHIDE = re.compile(r"(\u00eenchi[dsz]|inchi[dsz]|\bclos(e|ed|ing)\b|\bie[sș](im|iti|i[tț]i|it|ire)?\b|\bpar[tț]ial|\bjum[aă]tate|"
+                      r"\banul(a|ă|am|ăm|at|ati|a[tț]i|ez)|\bcancel|\bexit\b|\bprofit)", re.I)
+
+
+async def inchidere_ceruta(text):
+    """"Inchidem", "am inchis", "luam jumatate". True daca mesajul a fost tratat aici."""
+    if not _INCHIDE.search(text):
+        return False
+    poz, ast = executor.deschise(), executor.in_asteptare()
+    if not poz and not ast:
+        return False
+    nume = sorted({x.symbol.upper() for x in poz + ast})
+    r = await asyncio.to_thread(ai_parser.citeste_inchidere, text, nume)
+    if r is None:
+        return False
+    act, pct, sym = r
+    if act == "difera":
+        await alarma(f"⚠️ Poate cere sa inchideti ceva, dar nu e clar, deci NU am inchis. Uita-te tu: {text[:300]}")
+        return False
+    if sym is None:
+        if len(nume) > 1:
+            await alarma(f"⚠️ El inchide ceva, dar nu zice perechea si ai mai multe ({', '.join(nume)}). Uita-te tu: {text[:300]}")
+            return True
+        sym = nume[0]
+    L = []
+    if act in ("close", "cancel"):
+        n, rau = executor.anuleaza_asteptari(sym)
+        if n:
+            L.append(f"   {n} ordine in asteptare sterse")
+        if rau:
+            L.append(f"   ⚠️ {rau} ordine in asteptare NU s-au putut sterge")
+        if planuri.anuleaza(sym, "el a inchis / anulat"):
+            L.append("   planul urmarit a fost anulat")
+    if act in ("close", "part"):
+        for p, vol, err in executor.inchide(executor.deschise(sym), 100 if act == "close" else (pct or 50)):
+            L.append(f"   {p.symbol.upper()} {vol:g} din {p.volume:g} loturi inchise" if err is None
+                     else f"   ⚠️ {p.symbol.upper()} {p.volume:g}: NU am inchis, {err}")
+    if L:
+        await alarma(f"🏁 {sym}, dupa mesajul lui:\n" + "\n".join(L))
+    return True
 
 
 async def jurnalul_meu():

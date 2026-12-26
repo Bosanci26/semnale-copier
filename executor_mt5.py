@@ -375,6 +375,51 @@ class Executor:
             out.append((p, None if ok else f"brokerul a refuzat: {getattr(r, 'comment', r)}"))
         return out
 
+    def inchide(self, pozitii, procent=100):
+        """Inchide toata pozitia sau o parte. Intoarce [(pozitie, loturi inchise, None | motiv)]."""
+        out = []
+        for p in pozitii:
+            info, tick = mt5.symbol_info(p.symbol), mt5.symbol_info_tick(p.symbol)
+            if not info or not tick:
+                out.append((p, 0, "nu am pretul de la broker"))
+                continue
+            pas = info.volume_step or 0.01
+            vol = p.volume if procent >= 100 else round(math.floor(p.volume * procent / 100 / pas + 1e-9) * pas, 8)
+            if vol < info.volume_min or (vol < p.volume and p.volume - vol < info.volume_min - 1e-9):
+                out.append((p, 0, f"{p.volume:g} loturi e prea putin ca sa inchid doar {procent:g}%"))
+                continue
+            buy = p.type == mt5.POSITION_TYPE_BUY
+            req = {"action": mt5.TRADE_ACTION_DEAL, "position": p.ticket, "symbol": p.symbol, "volume": float(vol),
+                   "type": mt5.ORDER_TYPE_SELL if buy else mt5.ORDER_TYPE_BUY, "price": tick.bid if buy else tick.ask,
+                   "deviation": 30, "magic": p.magic, "comment": "copier inchis", "type_time": mt5.ORDER_TIME_GTC}
+            r = None
+            for fill in (mt5.ORDER_FILLING_IOC, mt5.ORDER_FILLING_FOK, mt5.ORDER_FILLING_RETURN):
+                r = mt5.order_send(dict(req, type_filling=fill))
+                if r is None or r.retcode != mt5.TRADE_RETCODE_INVALID_FILL:
+                    break
+            ok = r is not None and r.retcode == mt5.TRADE_RETCODE_DONE
+            out.append((p, vol if ok else 0, None if ok else f"brokerul a refuzat: {getattr(r, 'comment', r)}"))
+        return out
+
+    def anuleaza_asteptari(self, symbol):
+        """Sterge ordinele botului care inca asteapta pe perechea asta. Intoarce (sterse, esuate)."""
+        if self.dry or mt5 is None:
+            return 0, 0
+        bs, n, rau = self._broker_symbol(symbol) or symbol, 0, 0
+        for o in mt5.orders_get() or []:
+            if o.magic == int(self.cfg.get("MAGIC", 777001)) and o.symbol.lower() == bs.lower():
+                r = mt5.order_send({"action": mt5.TRADE_ACTION_REMOVE, "order": o.ticket})
+                if r is not None and r.retcode == mt5.TRADE_RETCODE_DONE:
+                    n += 1
+                else:
+                    rau += 1
+        return n, rau
+
+    def in_asteptare(self):
+        if self.dry or mt5 is None:
+            return []
+        return [o for o in (mt5.orders_get() or []) if o.magic == int(self.cfg.get("MAGIC", 777001))]
+
     def deschise(self, symbol=None):
         """Toate pozitiile, si cele puse de mana."""
         if self.dry or mt5 is None:
