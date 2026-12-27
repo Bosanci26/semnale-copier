@@ -273,6 +273,8 @@ class Executor:
             out.append((p, err))
         return out
 
+    risc_urma = None        # functie: () -> (procent, simbol, fel) sau None
+    risc_motiv = None
     risc_mentor = None      # functie: sold -> (procent sau None, cate trade-uri)
     ultimul_risc = None
 
@@ -309,7 +311,16 @@ class Executor:
 
     def _risc_mentor(self):
         """RISC_CA_EL: nu = doar observ (implicit); live = il copiez pe contul real; da = si pe demo."""
-        return self.risc_mentor(mt5.account_info().balance)[0] if self._ca_el_pornit() else None
+        self.risc_motiv = None
+        info = mt5.account_info() if mt5 is not None and not self.dry else None
+        if (info and self.risc_urma and str(self.cfg.get("RISC_DEMO") or "urma").lower() == "urma"
+                and info.trade_mode != mt5.ACCOUNT_TRADE_MODE_REAL):
+            u = self.risc_urma()        # pe demo: cu un trade in urma lui
+            if u:
+                self.risc_motiv = f"cat a riscat Dani la {u[1]}, {u[2]}"
+                return u[0]
+            return None
+        return self.risc_mentor(info.balance)[0] if self._ca_el_pornit() else None
 
     def _ca_el_pornit(self):
         mod = str(self.cfg.get("RISC_CA_EL") or "nu").lower()
@@ -506,6 +517,8 @@ class Executor:
 
         rp = risk_pct if risk_pct is not None else self._risk_pct(sig)
         ca_el = self._risc_mentor()
+        if strain or sig.get("id"):
+            self.risc_motiv = None
         if strain:
             rp = float(self.cfg.get("RISK_ALT") or 2)
         elif ca_el and not sig.get("id"):      # la completari riscul e deja socotit

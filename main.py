@@ -65,6 +65,7 @@ CFG = {
     "MAX_ALT": os.environ.get("MAX_ALT") or "3",
     "STOP_SL": os.environ.get("STOP_SL") or "2",
     "BE_ALT": os.environ.get("BE_ALT") or "0.5",       # straine: BE dupa atata din distanta pana la SL
+    "RISC_DEMO": os.environ.get("RISC_DEMO") or "urma",   # demo: riscul trade-ului dinainte al lui Dani; fix = RISK_MIN/MAX
     "RISC_CA_EL": os.environ.get("RISC_CA_EL") or "live",
     "FIXED_LOT": os.environ.get("FIXED_LOT") or None,
     "MAX_LOT": os.environ.get("MAX_LOT") or "50",
@@ -79,6 +80,7 @@ planuri = Planuri(executor,
                   permite_real=os.environ.get("VIDEO_REAL", "true").lower() == "true")
 stil = stil_mentor.Stil(os.path.join(HERE, "stil.json"))   # cum risca el, din pozele cu contul lui
 executor.risc_mentor = stil.risc_ca_el
+executor.risc_urma = stil.risc_urma
 executor.la_semnal = stil.semnal
 _sl_lui = {}   # simbol -> ultimul SL citit din semnalul lui
 client = TelegramClient(os.path.join(HERE, "sesiune_telegram"), API_ID, API_HASH)
@@ -398,7 +400,7 @@ async def proceseaza_mesaj(msg):
         if r is not None:
             bune = [o for o in r.get("orders") or [] if o.get("ok")]
             await anunta(f"✅ A intrat si Dani pe {r['symbol'].upper()}: "
-                         + (f"am completat riscul pana la {CFG['RISK_MAX']}% ({sum(o['lot'] for o in bune):g} loturi in plus)." if bune
+                         + (f"am completat riscul pana la {executor.risc_dani():g}% ({sum(o['lot'] for o in bune):g} loturi in plus)." if bune
                             else f"nu am marit pozitia: {r.get('error') or r.get('orders')}."))
             _context.clear()
             return
@@ -469,7 +471,8 @@ async def proceseaza_mesaj(msg):
         await anunta(f"✅ {'(simulare) ' if r.get('dry_run') else ''}{descrie(sig)}\n"
                      + f"   de la: {'Dani' if cui == 'dani' else nume + ' (strain)'}\n"
                      + "\n".join(f"   {o['lot']} lot -> TP {o['tp']:g}" for o in bune)
-                     + (f"\n   risc {executor.ultimul_risc:g}%" if executor.ultimul_risc else "")
+                     + (f"\n   risc {executor.ultimul_risc:g}%" + (f" ({executor.risc_motiv})" if executor.risc_motiv else "")
+                        if executor.ultimul_risc else "")
                      + (f"\n⚠️ {len(ordine) - len(bune)} ordine respinse" if len(bune) < len(ordine) else ""))
 
 
@@ -720,8 +723,8 @@ async def jurnalul_meu():
                 stil.d["raport_la"] = zi
                 stil.salveaza()
                 await anunta(stil.raport_challenge(executor.info, {executor.id_trade(p) for p in executor.deschise()}, executor.sold()))
-                await anunta(stil.raport_meu() + "\n\n" + stil.raport(CFG["RISK_MAX"])
-                             + "\n\n" + stil.ce_am_invatat() + "\n" + stil.text_risc(executor.sold()))
+                await anunta(stil.raport_meu() + "\n\n" + (stil.raport(CFG["RISK_MAX"]) + "\n\n").lstrip()
+                             + stil.ce_am_invatat() + "\n" + stil.text_risc(executor.sold()))
                 if stil.jurnal():
                     await anunta(stil.jurnal()[:4000])
         except Exception as e:

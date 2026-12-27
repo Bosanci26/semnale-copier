@@ -193,7 +193,8 @@ class Stil:
             except ValueError:
                 log.warning("stil.json stricat, incep de la zero")
         # prima intrare vazuta pe challenge-ul de 500 (poza din 23 dec 2026, SL-ul din desenul lui)
-        self.d.setdefault("riscuri", [{"simbol": "NZDJPY", "sens": "BUY", "intrari": [86.922], "sold": 518.65, "risc": 19.1}])
+        self.d.setdefault("riscuri", [{"simbol": "NZDJPY", "sens": "BUY", "intrari": [86.922], "sold": 518.65, "risc": 19.1,
+                                         "fel": "vazut", "t": 1798043520}])
         self.d.setdefault("trades_dani", [{"t": 1798043460, "symbol": "NZDJPY", "side": "BUY", "entry": 86.922, "sl": 86.387,
                                            "tps": [87.1, 87.75], "tid": None, "R": None, "gata": None, "deschis_la": 1798043460}])
         self.d.setdefault("solduri", [[1798043460, 518.65]])
@@ -289,6 +290,14 @@ class Stil:
                 return x
         return None
 
+    def trade_al(self, x):
+        """Trade-ul din care vine un risc aflat: ultimul care se potriveste, dar pus INAINTE sa-l aflu."""
+        for l in reversed(self.d.get("trades_dani", [])):
+            if ((l["symbol"], l["side"]) == (x["simbol"], x["sens"]) and l["t"] <= (x.get("t") or 9e9) + 60
+                    and abs(l["entry"] - x["intrari"][0]) <= 0.35 * abs(l["entry"] - l["sl"])):
+                return l
+        return None
+
     def _bani(self, t, cand, bani):
         B = self.d.setdefault("bani", [])
         for x in B:
@@ -316,20 +325,18 @@ class Stil:
 
     def invata(self):
         """Socoteste din nou tot ce se poate deduce. Intoarce doar ce a aflat in plus."""
-        direct = lambda sim, sens, e: any((x["simbol"], x["sens"]) == (sim, sens) and any(abs(e - i) <= 0.001 * e for i in x["intrari"])
-                                          for x in self.d["riscuri"])
         S, T, nou = self.d.get("solduri", []), self.d.get("trades_dani", []), []
         for b in self.d.get("bani", []):
             intrari = [float(e) for e in b["pe"]]
             aproape = min(S, key=lambda s: abs(s[0] - b["t"]), default=None)
-            if direct(b["simbol"], b["sens"], intrari[0]) or not aproape or abs(aproape[0] - b["t"]) > 14 * 86400:
+            al = self.trade_al(dict(b, intrari=intrari))
+            if (al and any(self.trade_al(x) is al for x in self.d["riscuri"])) or not aproape or abs(aproape[0] - b["t"]) > 14 * 86400:
                 continue
             r = sum(b["pe"].values()) / aproape[1] * 100
             if 0.5 <= r <= 40:
                 nou.append({"simbol": b["simbol"], "sens": b["sens"], "intrari": intrari, "sold": aproape[1], "risc": round(r, 1),
                             "fel": "socotit", "t": b["t"]})
-        stiut = lambda x: next((y["risc"] for y in self.d["riscuri"] + nou if (y["simbol"], y["sens"]) == (x["symbol"], x["side"])
-                                and any(abs(i - x["entry"]) <= 0.35 * abs(x["entry"] - x["sl"]) for i in y["intrari"])), None)
+        stiut = lambda x: next((y["risc"] for y in self.d["riscuri"] + nou if self.trade_al(y) is x), None)
         for (t0, b0), (t1, b1) in zip(S, S[1:]):
             intre = [x for x in T if x.get("gata") and t0 < x["gata"] <= t1]
             necunoscute = [x for x in intre if stiut(x) is None]
@@ -408,6 +415,17 @@ class Stil:
         r = [x["risc"] for x in O for _ in range(greu[x.get("fel", "vazut")])]
         sigur = len(O) >= MIN_TRADEURI and any(x.get("fel") != "ghicit" for x in O)
         return (round(median(r), 1) if sigur else None), len(O)
+
+    def risc_urma(self):
+        """Cu un trade in urma: (cat a riscat la cel mai nou trade al lui caruia ii stiu riscul, simbolul, felul)."""
+        def cand(x):
+            l = self.trade_al(x)
+            return l["t"] if l else x.get("t") or 0
+        O = self.d["riscuri"] + self.d.get("deduse", [])
+        if not O:
+            return None
+        x = max(O, key=cand)
+        return x["risc"], x["simbol"], x.get("fel", "vazut")
 
     def text_risc(self, sold):
         if not sold:
@@ -500,6 +518,15 @@ class Stil:
         if S:
             L.append(f"Semnale Dani: {len(S)}, prinse {sum(x['prins'] for x in S)}")
             L += [f"   ratat {x['side']} {x['symbol']}: {x['motiv']}" for x in S if not x["prins"]][-5:]
+        O = self.d["riscuri"] + self.d.get("deduse", [])
+        rand = []
+        for x in self.d.get("trades_dani", [])[-10:]:
+            lui = next((y["risc"] for y in O if self.trade_al(y) is x), None)
+            noi = info(x["tid"]).get("risc") if x.get("tid") else None
+            rand.append(f"   {x['side']} {x['symbol']}: Dani {f'{lui:g}%' if lui else '?'}, noi {f'{noi:g}%' if noi else 'n-am intrat'}"
+                        + (f", rezultat {x['R']:+.1f}R" if x["R"] is not None else ", inca deschis"))
+        if rand:
+            L += ["Trade cu trade (riscul lui, riscul nostru):"] + rand
         for sursa, nume in (("dani", "Dani"), ("alt", "Straine")):
             T = sorted(((g["t"], g["pct"] / i["risc"], i) for k, g in grup.items()
                         if (i := info(k)).get("sursa") == sursa and i.get("risc")), key=lambda x: x[0])
@@ -511,7 +538,7 @@ class Stil:
                 serie = serie + 1 if r < -0.1 else 0
                 cea_mai = max(cea_mai, serie)
             L.append(f"{nume}: {len(R)} trade-uri, {sum(r > 0.1 for r in R)} castigate, {sum(r < -0.1 for r in R)} pierdute, "
-                     f"media {sum(R) / len(R):+.2f}R, cel mult {cea_mai} pierderi la rand")
+                     f"media {sum(R) / len(R):+.2f}R, cele mai multe pierderi la rand: {cea_mai}")
             if sursa == "dani":
                 b8 = bd = 500.0
                 for r in R:
@@ -548,7 +575,7 @@ class Stil:
     def raport(self, riscul_meu):
         T = [t for t in self.d["inchise"].values() if t["profit"]]
         if not T:
-            return "📒 Mentorul: nicio poza cu trade-uri inchise inca."
+            return ""
         castig = [t for t in T if t["profit"] > 0]
         L = ["📒 Stilul mentorului (din pozele cu contul lui)",
              f"Trade-uri vazute: {len(T)} | castigate {len(castig)}, pierdute {len(T) - len(castig)}"]
