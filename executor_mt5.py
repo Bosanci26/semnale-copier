@@ -407,8 +407,40 @@ class Executor:
         r = self._execute(sig, risk_pct)
         if self.la_semnal and not sig.get("id") and not self.dry:
             bune = [o for o in r.get("orders") or [] if o.get("ok")]
-            self.la_semnal(sig, bool(bune), r.get("error") or (None if bune else "ordin respins de broker"))
+            self.la_semnal(sig, bool(bune), r.get("error") or (None if bune else "ordin respins de broker"),
+                           r.get("id") if bune else None, r.get("pret") or self._pret(sig))
         return r
+
+    def _pret(self, sig):
+        t = mt5.symbol_info_tick(self._broker_symbol(sig["symbol"])) if mt5 is not None else None
+        return (t.ask if sig["side"] == "BUY" else t.bid) if t else None
+
+    def din_grafic(self, x):
+        """Un trade al lui pe care nu l-am prins: (rezultat in R, cand) din barele de 5 minute, ca la noi:
+        riscul impartit egal pe TP-uri, BE dupa TP1. None = inca deschis sau nu am date."""
+        if self.dry or mt5 is None or not x["tps"]:
+            return None
+        self._ora_server()
+        dec = getattr(self, "_decalaj", 2) * 3600
+        bare = mt5.copy_rates_from_pos(self._broker_symbol(x["symbol"]), mt5.TIMEFRAME_M5, 0,
+                                       min(int((time.time() - x["t"]) / 300) + 3, 20000))
+        if bare is None:
+            return None
+        s = 1 if x["side"] == "BUY" else -1
+        dist, sl = abs(x["entry"] - x["sl"]), x["sl"]
+        tps, n, r = sorted(x["tps"], key=lambda t: s * t), len(x["tps"]), 0.0
+        for b in bare:
+            if b["time"] < x["t"] + dec:
+                continue
+            rau, bun = (b["low"], b["high"]) if s == 1 else (b["high"], b["low"])
+            if s * (rau - sl) <= 0:
+                return round(r + len(tps) / n * s * (sl - x["entry"]) / dist, 2), b["time"] - dec
+            while tps and s * (bun - tps[0]) >= 0:
+                r += s * (tps.pop(0) - x["entry"]) / dist / n
+                sl = x["entry"]
+            if not tps:
+                return round(r, 2), b["time"] - dec
+        return None
 
     def _execute(self, sig, risk_pct=None):
         """sig = rezultatul din parser.parse_signal. Pune cate un ordin pe fiecare TP.
@@ -509,7 +541,7 @@ class Executor:
         results = []
         for p in plan:
             results.append(self._send_one(dict(p, id=tid)))
-        return {"dry_run": False, "orders": results}
+        return {"dry_run": False, "orders": results, "id": tid, "pret": ref}
 
     def confirmat_de_el(self, symbol=None):
         """El scrie "am deschis si eu": ordinul nostru in asteptare devine intrare la piata.

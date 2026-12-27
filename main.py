@@ -65,7 +65,7 @@ CFG = {
     "MAX_ALT": os.environ.get("MAX_ALT") or "3",
     "STOP_SL": os.environ.get("STOP_SL") or "2",
     "BE_ALT": os.environ.get("BE_ALT") or "0.5",       # straine: BE dupa atata din distanta pana la SL
-    "RISC_CA_EL": os.environ.get("RISC_CA_EL") or "da",
+    "RISC_CA_EL": os.environ.get("RISC_CA_EL") or "live",
     "FIXED_LOT": os.environ.get("FIXED_LOT") or None,
     "MAX_LOT": os.environ.get("MAX_LOT") or "50",
     "MAGIC": os.environ.get("MAGIC", "777001"),
@@ -522,7 +522,8 @@ async def invata_stil(img, chat=None):
                     continue
                 ce = await asyncio.to_thread(executor.ca_dani, sym, side, risc, lui[0]["entry"])
                 if ce is None:
-                    stil.semnal({"symbol": sym, "side": side, "sursa": "dani"}, False, "vazut doar in poza cu contul lui")
+                    stil.semnal({"symbol": sym, "side": side, "sursa": "dani", "entry": lui[0]["entry"], "tps": [lui[0]["tp"]] if lui[0].get("tp") else [],
+                                 "sl": lui[0].get("sl") or (stil.d["deschise"].get(stil_mentor._cheie(dict(lui[0], exit=None))) or {}).get("sl")}, False, "vazut doar in poza cu contul lui")
                     ce = "NU avem trade-ul asta."
                 bucati.append(f"⚖️ {sym}: {ce}")
             bucati.append(stil.text_risc(executor.sold()))
@@ -705,6 +706,14 @@ async def jurnalul_meu():
                 pct = f" ({t['pct']:+.1f}% din cont)" if t["pct"] is not None else ""
                 await anunta(f"{'🟢' if t['profit'] > 0 else '🔴'} S-a inchis {t['side']} {t['symbol']} "
                              f"{t['lots']:g} loturi: {t['profit']:+.2f}{pct}")
+            desch = {executor.id_trade(p) for p in executor.deschise()}
+            for x in stil.d.get("trades_dani", []):
+                if x.get("tid") and x["R"] is None:
+                    x["risc_nostru"] = executor.info(x["tid"]).get("risc")
+            stil.rezultate(desch, executor.din_grafic)
+            aflat = stil.invata()
+            if aflat:
+                await anunta(stil.text_dedus(aflat) + "\n\n" + stil.ce_am_invatat())
             azi = time.localtime()
             zi = time.strftime("%Y-%m-%d", azi)
             if azi.tm_wday == 6 and azi.tm_hour >= 18 and stil.d["raport_la"] != zi:
@@ -712,7 +721,7 @@ async def jurnalul_meu():
                 stil.salveaza()
                 await anunta(stil.raport_challenge(executor.info, {executor.id_trade(p) for p in executor.deschise()}, executor.sold()))
                 await anunta(stil.raport_meu() + "\n\n" + stil.raport(CFG["RISK_MAX"])
-                             + "\n\n" + stil.text_risc(executor.sold()))
+                             + "\n\n" + stil.ce_am_invatat() + "\n" + stil.text_risc(executor.sold()))
                 if stil.jurnal():
                     await anunta(stil.jurnal()[:4000])
         except Exception as e:

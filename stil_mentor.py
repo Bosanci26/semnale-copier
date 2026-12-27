@@ -163,6 +163,16 @@ def citeste(img):
     return {"balance": bal, "deschise": deschise, "inchise": inchise[::-1]}
 
 
+def risc_bani(t, x, sl):
+    """Cati bani a pus la bataie: profitul spune cat valoreaza miscarea pana la pretul x, deci si pana la SL."""
+    if not (sl and x and t["entry"] and t["profit"]) or (sl - t["entry"]) * (1 if t["side"] == "BUY" else -1) >= 0:
+        return None
+    if abs(x - t["entry"]) < 0.05 * abs(sl - t["entry"]):     # miscare prea mica, rotunjirile strica socoteala
+        return None
+    b = -t["profit"] * (sl - t["entry"]) / (x - t["entry"])
+    return b if b > 0 else None
+
+
 def risc_deschis(t, bal, sl=None):
     """Cat % din cont pierde daca ia SL. Se scoate din profitul de acum, fara sa stiu contractul brokerului."""
     sl = t.get("sl") or sl
@@ -184,6 +194,9 @@ class Stil:
                 log.warning("stil.json stricat, incep de la zero")
         # prima intrare vazuta pe challenge-ul de 500 (poza din 23 dec 2026, SL-ul din desenul lui)
         self.d.setdefault("riscuri", [{"simbol": "NZDJPY", "sens": "BUY", "intrari": [86.922], "sold": 518.65, "risc": 19.1}])
+        self.d.setdefault("trades_dani", [{"t": 1798043460, "symbol": "NZDJPY", "side": "BUY", "entry": 86.922, "sl": 86.387,
+                                           "tps": [87.1, 87.75], "tid": None, "R": None, "gata": None, "deschis_la": 1798043460}])
+        self.d.setdefault("solduri", [[1798043460, 518.65]])
         self.salveaza()   # tin minte de cand am inceput, si dupa repornire
 
     def salveaza(self):
@@ -194,8 +207,12 @@ class Stil:
     def adauga(self, r, sl_uri=None):
         """Intoarce doar ce e nou."""
         noi, desch = [], []
+        acum = time.time()
         if r["balance"]:
             self.d["sold_dani"] = r["balance"]
+            sd = self.d.setdefault("solduri", [])
+            if not sd or abs(sd[-1][1] - r["balance"]) > 0.01:
+                sd.append([acum, r["balance"]])
         ziua0 = time.strftime("%Y.%m.%d", time.localtime(self.d["start"]))
         for t in r["inchise"]:
             zi = str(t.get("time") or "").replace("-", ".")[:10]
@@ -207,15 +224,20 @@ class Stil:
                 self.d["inchise"][k] = t
                 if vechi is None:
                     noi.append(t)
-                # pierdere luata: chiar atat a riscat (daca nu-i stiam deja riscul de la intrare)
-                if t["pct"] is not None and t["pct"] <= -2:
-                    self._noteaza(t["symbol"], t["side"], [t["entry"]], t["inainte"], -t["pct"], pierdere=True)
+                    self._din_inchis(t, r["inchise"], acum)
         for t in r["deschise"]:
             k = _cheie(dict(t, exit=None))
             sl_mt5 = t.get("sl") or None
             sl = sl_mt5 or (sl_uri or {}).get(t["symbol"])
             t = dict(t, balance=r["balance"], sl=sl, sl_sursa="MT5" if sl_mt5 else ("semnal" if sl else None))
+            l = self.trade_lui(t["symbol"], t["side"], t["entry"])
+            if l:
+                l["deschis_la"] = acum
+                if not t["sl"]:
+                    t["sl"], t["sl_sursa"] = l["sl"], "semnal"
             t["risc"] = risc_deschis(t, r["balance"])
+            if not r["balance"] and (bani := risc_bani(t, t["now"], t["sl"])):
+                self._bani(t, acum, bani)      # poza cu profitul, fara sold: astept sa aflu soldul
             vechi = self.d["deschise"].get(k)
             if vechi is None:
                 desch.append(t)
@@ -245,6 +267,128 @@ class Stil:
             if all(t.get("risc") for t in ts):
                 self._noteaza(sim, sens, [t["entry"] for t in ts], ts[0]["balance"], sum(t["risc"] for t in ts))
 
+    # -- detectivul: ce se poate deduce din poze venite mai tarziu --
+    def trade_dani(self, sig, tid=None, pret=None):
+        """Fiecare trade al lui, cu sau fara poza cu contul."""
+        intrare = sig.get("entry") if sig.get("entry") is not None else pret
+        if intrare is None or sig.get("sl") is None or not sig.get("symbol"):
+            return
+        T = self.d.setdefault("trades_dani", [])
+        v = self.trade_lui(sig["symbol"], sig["side"], intrare)
+        if v and time.time() - v["t"] < 3 * 86400 and v.get("R") is None:
+            v["tid"] = tid or v.get("tid")
+        else:
+            T.append({"t": time.time(), "symbol": sig["symbol"], "side": sig["side"], "entry": intrare, "sl": sig["sl"],
+                      "tps": sig.get("tps") or [], "tid": tid, "R": None, "gata": None})
+        self.salveaza()
+
+    def trade_lui(self, symbol, side, entry):
+        """Semnalul lui care se potriveste cu o pozitie din poza."""
+        for x in reversed(self.d.get("trades_dani", [])):
+            if (x["symbol"], x["side"]) == (symbol, side) and entry and abs(x["entry"] - entry) <= 0.35 * abs(x["entry"] - x["sl"]):
+                return x
+        return None
+
+    def _bani(self, t, cand, bani):
+        B = self.d.setdefault("bani", [])
+        for x in B:
+            if (x["simbol"], x["sens"]) == (t["symbol"], t["side"]) and str(t["entry"]) in x["pe"]:
+                return
+            if (x["simbol"], x["sens"]) == (t["symbol"], t["side"]) and abs(x["t"] - cand) < 60:
+                x["pe"][str(t["entry"])] = bani     # a doua pozitie pe acelasi trade: se aduna
+                return
+        B.append({"simbol": t["symbol"], "sens": t["side"], "t": cand, "pe": {str(t["entry"]): bani}})
+
+    def _din_inchis(self, t, toate, cand):
+        """Un trade inchis din istoricul lui: din profit sau pierdere si SL-ul din semnal iese cat a riscat."""
+        frati = [x for x in toate if (x["symbol"], x["side"], x.get("time")) == (t["symbol"], t["side"], t.get("time"))]
+        l = self.trade_lui(t["symbol"], t["side"], t["entry"])
+        if l:
+            sume = [risc_bani(x, x["exit"], l["sl"]) for x in frati]
+            if all(sume):
+                if t.get("inainte"):
+                    self._noteaza(t["symbol"], t["side"], [x["entry"] for x in frati], t["inainte"], sum(sume) / t["inainte"] * 100, pierdere=True)
+                else:
+                    for x, b in zip(frati, sume):
+                        self._bani(x, cand, b)
+        elif t["pct"] is not None and t["pct"] <= -2:      # fara SL cunoscut: pierderea arata macar cat a pus
+            self._noteaza(t["symbol"], t["side"], [t["entry"]], t["inainte"], -t["pct"], pierdere=True)
+
+    def invata(self):
+        """Socoteste din nou tot ce se poate deduce. Intoarce doar ce a aflat in plus."""
+        direct = lambda sim, sens, e: any((x["simbol"], x["sens"]) == (sim, sens) and any(abs(e - i) <= 0.001 * e for i in x["intrari"])
+                                          for x in self.d["riscuri"])
+        S, T, nou = self.d.get("solduri", []), self.d.get("trades_dani", []), []
+        for b in self.d.get("bani", []):
+            intrari = [float(e) for e in b["pe"]]
+            aproape = min(S, key=lambda s: abs(s[0] - b["t"]), default=None)
+            if direct(b["simbol"], b["sens"], intrari[0]) or not aproape or abs(aproape[0] - b["t"]) > 14 * 86400:
+                continue
+            r = sum(b["pe"].values()) / aproape[1] * 100
+            if 0.5 <= r <= 40:
+                nou.append({"simbol": b["simbol"], "sens": b["sens"], "intrari": intrari, "sold": aproape[1], "risc": round(r, 1),
+                            "fel": "socotit", "t": b["t"]})
+        stiut = lambda x: next((y["risc"] for y in self.d["riscuri"] + nou if (y["simbol"], y["sens"]) == (x["symbol"], x["side"])
+                                and any(abs(i - x["entry"]) <= 0.35 * abs(x["entry"] - x["sl"]) for i in y["intrari"])), None)
+        for (t0, b0), (t1, b1) in zip(S, S[1:]):
+            intre = [x for x in T if x.get("gata") and t0 < x["gata"] <= t1]
+            necunoscute = [x for x in intre if stiut(x) is None]
+            # un trade fara rezultat strica socoteala, afara de cazul cand se vede deschis chiar in poza cu soldul
+            if not necunoscute or any(x["R"] is None and x["t"] < t1 and x.get("deschis_la", 0) < t1 for x in T):
+                continue
+            def sold(r):
+                b = b0
+                for x in sorted(intre, key=lambda x: x["gata"]):
+                    b *= max(0, 1 + (stiut(x) or r) / 100 * x["R"])
+                return b - b1
+            grila = [i / 4 for i in range(2, 161)]
+            rad = [a for a, c in zip(grila, grila[1:]) if (sold(a) <= 0) != (sold(c) <= 0)]
+            # doua raspunsuri posibile: cel de langa riscul stiut la un cont asemanator, altfel cel de cel mult 25%
+            if len(rad) > 1:
+                st = [y["risc"] for y in self.d["riscuri"] + nou if b0 / 2 <= y["sold"] <= b0 * 2 and y.get("fel") != "ghicit"]
+                rad = [min(rad, key=lambda r: abs(r - median(st)))] if st else [r for r in rad if r <= 25]
+            # 1% diferenta la sold (swap, comision) nu are voie sa schimbe raspunsul cu peste 3 puncte
+            if len(rad) != 1 or abs(sold(rad[0] + 1) - sold(rad[0] - 1)) / 2 * 3 < 0.01 * b0:
+                continue
+            for x in necunoscute:
+                nou.append({"simbol": x["symbol"], "sens": x["side"], "intrari": [x["entry"]], "sold": b0, "risc": round(rad[0] + 0.125, 1),
+                            "fel": "ghicit", "t": x["t"]})
+        semn = lambda x: (x["simbol"], x["sens"], x["intrari"][0], x["risc"])
+        vechi = {semn(x) for x in self.d.get("deduse", [])}
+        self.d["deduse"] = nou
+        self.salveaza()
+        return [x for x in nou if semn(x) not in vechi]
+
+    def text_dedus(self, L):
+        cum = {"socotit": "socotit din profitul din poza", "ghicit": "ghicit din cat i s-a schimbat contul"}
+        return "🔎 Am aflat cat a riscat Dani:\n" + "\n".join(
+            f"   {x['sens']} {x['simbol']} la {x['intrari'][0]:g}: cam {x['risc']:g}% ({cum[x['fel']]})" for x in L)
+
+    def ce_am_invatat(self):
+        T = self.d.get("trades_dani", [])
+        O = self.d["riscuri"] + self.d.get("deduse", [])
+        if not O:
+            return "🧠 Riscul lui Dani: inca nu am din ce sa-l aflu."
+        nume = {"vazut": "vazute", "socotit": "socotite", "ghicit": "ghicite"}
+        fel = {k: sum(x.get("fel", "vazut") == k for x in O) for k in nume}
+        L = [f"🧠 Riscul lui Dani: {len(T)} trade-uri urmarite, stiu riscul la {len(O)} ({', '.join(f'{n} {nume[k]}' for k, n in fel.items() if n)})"]
+        for a, b in ((0, 1000), (1000, 2500), (2500, 10000), (10000, 1e12)):
+            r = [x["risc"] for x in O if a <= x["sold"] < b]
+            if r:
+                L.append(f"   cu {a}-{b} $: {min(r):g}-{max(r):g}%, de obicei {median(r):g}%" if b < 1e12 else
+                         f"   peste {a} $: {min(r):g}-{max(r):g}%, de obicei {median(r):g}%")
+        # dupa pierdere mareste sau micsoreaza?
+        ord_ = sorted((x for x in T if x["R"] is not None), key=lambda x: x["gata"])
+        for semn, text in ((-1, "dupa o pierdere"), (1, "dupa un castig")):
+            r = []
+            for x in O:
+                inainte = [y for y in ord_ if x.get("t") and y["gata"] < x["t"]]
+                if inainte and inainte[-1]["R"] * semn > 0.1:
+                    r.append(x["risc"])
+            if len(r) >= 2:
+                L.append(f"   {text}: de obicei {median(r):g}% (din {len(r)})")
+        return "\n".join(L)
+
     def _noteaza(self, simbol, sens, intrari, sold, risc, pierdere=False):
         if not sold or not 0.5 <= risc <= 40:   # peste 40% e aproape sigur citit gresit
             return
@@ -254,12 +398,16 @@ class Stil:
                     x["intrari"] = sorted(set(x["intrari"]) | set(intrari))
                     x["risc"] = round(max(x["risc"], risc), 1)
                 return
-        self.d["riscuri"].append({"simbol": simbol, "sens": sens, "intrari": intrari, "sold": sold, "risc": round(risc, 1)})
+        self.d["riscuri"].append({"simbol": simbol, "sens": sens, "intrari": intrari, "sold": sold, "risc": round(risc, 1), "fel": "vazut", "t": time.time()})
 
     def risc_ca_el(self, sold):
-        """(cat a riscat el cand contul lui era ca al tau, din cate trade-uri). Sub 3 trade-uri = (None, n)."""
-        r = [x["risc"] for x in self.d["riscuri"] if sold / 2 <= x["sold"] <= sold * 2]
-        return (round(median(r), 1) if len(r) >= MIN_TRADEURI else None), len(r)
+        """(cat a riscat el cand contul lui era ca al tau, din cate trade-uri). Ce am vazut cantareste mai mult decat ce am ghicit.
+        Sub 3 trade-uri, sau numai ghicite = (None, n)."""
+        O = [x for x in self.d["riscuri"] + self.d.get("deduse", []) if sold / 2 <= x["sold"] <= sold * 2]
+        greu = {"vazut": 3, "socotit": 2, "ghicit": 1}
+        r = [x["risc"] for x in O for _ in range(greu[x.get("fel", "vazut")])]
+        sigur = len(O) >= MIN_TRADEURI and any(x.get("fel") != "ghicit" for x in O)
+        return (round(median(r), 1) if sigur else None), len(O)
 
     def text_risc(self, sold):
         if not sold:
@@ -267,8 +415,8 @@ class Stil:
         pct, n = self.risc_ca_el(sold)
         s = f"🎯 Cand contul lui era ca al tau ({sold / 2:.0f}-{sold * 2:.0f}): "
         if pct is None:
-            return s + f"am vazut {n} din {MIN_TRADEURI} trade-uri. Pana atunci raman la riscul din setari."
-        return s + f"risca {pct:g}% pe trade (din {n} trade-uri). Atat riscam si noi la urmatorul."
+            return s + f"am vazut {n} din {MIN_TRADEURI} trade-uri. Mai invat."
+        return s + f"risca {pct:g}% pe trade (din {n} trade-uri). Asa voi risca pe contul real."
 
     def pune_rationament(self, t, r):
         k = _cheie(dict(t, exit=None))
@@ -304,7 +452,9 @@ class Stil:
             self.d["login"] = login
             self.salveaza()
 
-    def semnal(self, sig, prins, motiv=None):
+    def semnal(self, sig, prins, motiv=None, tid=None, pret=None):
+        if (sig.get("sursa") or "dani") == "dani":
+            self.trade_dani(sig, tid, pret)
         self.d.setdefault("semnale", []).append({"t": time.time(), "symbol": sig.get("symbol"), "side": sig.get("side"),
                                                   "sursa": sig.get("sursa") or "dani", "prins": prins, "motiv": motiv})
         self.salveaza()
@@ -317,6 +467,25 @@ class Stil:
             trecute += noi
             self.salveaza()
         return noi[-1] if noi else None
+
+    def rezultate(self, deschise, din_grafic):
+        """Afla rezultatul (in R) al trade-urilor lui: din trade-ul nostru daca l-am prins, altfel din mersul pretului."""
+        schimbat = False
+        for x in self.d.get("trades_dani", []):
+            if x["R"] is not None:
+                continue
+            ale = [t for t in self.d["ale_mele"] if x.get("tid") and t.get("tid") == x["tid"]]
+            if ale and x["tid"] not in deschise and x.get("risc_nostru"):
+                x["R"], x["gata"] = round(sum(t["pct"] or 0 for t in ale) / x["risc_nostru"], 2), time.time()
+                schimbat = True
+            elif not x.get("tid") or (x["tid"] not in deschise and time.time() - x["t"] > 86400 and not ale):
+                r = din_grafic(x)
+                if r:
+                    x["R"], x["gata"] = r
+                    schimbat = True
+        if schimbat:
+            self.salveaza()
+        return schimbat
 
     def raport_challenge(self, info, deschise, sold):
         """info(tid) = ce stie executorul despre semnal; deschise = semnalele care mai au pozitii."""

@@ -46,7 +46,7 @@ if (Test-Path "$dest\.env") {
 # risc 8% pe trade, cerut de Lucian 23 dec (schimba doar valorile vechi 3/5)
 if (Test-Path "$dest\.env") {
   $c = [IO.File]::ReadAllText("$dest\.env")
-  $n = $c -replace '(?m)^MAX_LOT=1(\.0)?(\r?)$','MAX_LOT=50$2' -replace '(?m)^RISC_CA_EL=(nu|live)(\r?)$','RISC_CA_EL=da$2' -replace '(?m)^RISK_ALT=3(\r?)$','RISK_ALT=2$1' -replace '(?m)^RISK_MIN=3(\r?)$','RISK_MIN=8$1' -replace '(?m)^RISK_MAX=5(\r?)$','RISK_MAX=8$1' -replace '(?m)^RISK_VIDEO=3(\r?)$','RISK_VIDEO=8$1'
+  $n = $c -replace '(?m)^MAX_LOT=1(\.0)?(\r?)$','MAX_LOT=50$2' -replace '(?m)^RISC_CA_EL=(nu|da)(\r?)$','RISC_CA_EL=live$2' -replace '(?m)^RISK_ALT=3(\r?)$','RISK_ALT=2$1' -replace '(?m)^RISK_MIN=3(\r?)$','RISK_MIN=8$1' -replace '(?m)^RISK_MAX=5(\r?)$','RISK_MAX=8$1' -replace '(?m)^RISK_VIDEO=3(\r?)$','RISK_VIDEO=8$1'
   if ($n -ne $c) { [IO.File]::WriteAllText("$dest\.env", $n); Write-Host "Setarile de risc au fost aduse la zi" }
 }
 
