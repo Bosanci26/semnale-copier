@@ -61,12 +61,13 @@ CFG = {
     "SYMBOL_SUFFIX": os.environ.get("SYMBOL_SUFFIX", ""),
     "RISK_MIN": os.environ.get("RISK_MIN") or os.environ.get("RISK_PERCENT") or "3",
     "RISK_MAX": os.environ.get("RISK_MAX") or os.environ.get("RISK_PERCENT") or "5",
-    "RISK_ALT": os.environ.get("RISK_ALT") or "3",     # trade-uri straine (forward / alti admini)
+    "RISK_ALT": os.environ.get("RISK_ALT") or "2",     # trade-uri straine (forward / alti admini)
     "MAX_ALT": os.environ.get("MAX_ALT") or "3",
     "STOP_SL": os.environ.get("STOP_SL") or "2",
-    "RISC_CA_EL": os.environ.get("RISC_CA_EL") or "nu",
+    "BE_ALT": os.environ.get("BE_ALT") or "0.5",       # straine: BE dupa atata din distanta pana la SL
+    "RISC_CA_EL": os.environ.get("RISC_CA_EL") or "da",
     "FIXED_LOT": os.environ.get("FIXED_LOT") or None,
-    "MAX_LOT": os.environ.get("MAX_LOT", "1.0"),
+    "MAX_LOT": os.environ.get("MAX_LOT") or "50",
     "MAGIC": os.environ.get("MAGIC", "777001"),
 }
 
@@ -78,6 +79,7 @@ planuri = Planuri(executor,
                   permite_real=os.environ.get("VIDEO_REAL", "true").lower() == "true")
 stil = stil_mentor.Stil(os.path.join(HERE, "stil.json"))   # cum risca el, din pozele cu contul lui
 executor.risc_mentor = stil.risc_ca_el
+executor.la_semnal = stil.semnal
 _sl_lui = {}   # simbol -> ultimul SL citit din semnalul lui
 client = TelegramClient(os.path.join(HERE, "sesiune_telegram"), API_ID, API_HASH)
 
@@ -212,7 +214,7 @@ async def proceseaza_video(msg):
 async def raporteaza(titlu, r, noi, msg):
     cui, nume = await al_cui(msg)
     linii = [titlu + ("" if cui == "dani" else f" (de la {nume}, strain)"), r["rezumat"], ""]
-    risc = planuri.risc if cui == "dani" else float(CFG["RISK_ALT"])
+    risc = executor.risc_dani() if cui == "dani" else float(CFG["RISK_ALT"])
     for p in noi:
         ce = (p["stare"] if p["stare"] != "asteapta" else
               f"intru singur, risc {risc:g}%" if p["auto"] else f"doar alerta ({p['motiv']})")
@@ -430,6 +432,8 @@ async def proceseaza_mesaj(msg):
     if ai_jos:
         await alerta_ai_jos()
     if sig.get("needs_review"):
+        if sig.get("symbol"):
+            stil.semnal(dict(sig, sursa=cui), False, "citit diferit de cele doua modele")
         await anunta(f"🔎 Semnal citit DIFERIT de cele doua modele, nu intru: {descrie(sig)}. Uita-te tu pe grup.")
         return
     sig["sursa"] = cui
@@ -503,12 +507,24 @@ async def invata_stil(img, chat=None):
                     sl = await asyncio.to_thread(stil_mentor.sl_din_grafic, t, mesaje, poze)
                     if sl:
                         stil.pune_sl(t, sl, "grafic")
-            bucati.append(stil_mentor.text_deschise(desch, CFG["RISK_MAX"], executor.sold()))
+            bucati.append(stil_mentor.text_deschise(desch, f"{executor.risc_dani():g}", executor.sold()))
             for t in desch:
                 de_ce = await asyncio.to_thread(stil_mentor.rationament, t, mesaje, poze)
                 stil.pune_rationament(t, de_ce)
                 if de_ce:
                     bucati.append(f"🧠 {t['symbol']}:\n" + stil_mentor.text_rationament(de_ce))
+            for sym, side in {(t["symbol"], t["side"]) for t in desch}:
+                lui = [t for t in r["deschise"] if (t["symbol"], t["side"]) == (sym, side)]
+                risc = next((x for t in lui if (x := stil.riscul_trade(t))), None)
+                if risc is None:
+                    if any((stil.d["deschise"].get(stil_mentor._cheie(dict(t, exit=None))) or {}).get("risc") for t in lui):
+                        bucati.append(f"⚠️ {sym}: riscul lui iese peste 40% sau sub 0,5%, pare citit gresit. Nu schimb nimic, uita-te tu la poza.")
+                    continue
+                ce = await asyncio.to_thread(executor.ca_dani, sym, side, risc, lui[0]["entry"])
+                if ce is None:
+                    stil.semnal({"symbol": sym, "side": side, "sursa": "dani"}, False, "vazut doar in poza cu contul lui")
+                    ce = "NU avem trade-ul asta."
+                bucati.append(f"⚖️ {sym}: {ce}")
             bucati.append(stil.text_risc(executor.sold()))
         if noi:
             bucati.append(stil.raport(CFG["RISK_MAX"]))
@@ -576,6 +592,10 @@ async def paza_be():
     while True:
         try:
             rez = executor.be_dupa_tp1()
+            strain = [x for x in executor.be_straine() if x[1] is None or esuate.get(x[0].ticket) != x[1]]
+            if strain:
+                esuate.update({p.ticket: e for p, e in strain if e})
+                await alarma(text_be(strain, "trade strain, a mers jumatate din distanta pana la SL"))
             # un esec se incearca mai departe, dar il anunt o singura data
             noi = [(p, e) for p, e in rez if e is None or esuate.get(p.ticket) != e]
             esuate.update({p.ticket: e for p, e in rez if e})
@@ -675,6 +695,12 @@ async def jurnalul_meu():
     while True:
         await asyncio.sleep(60)
         try:
+            info = executor.cont()
+            stil.cont(info.login if info else None)
+            prag = stil.prag_nou(info.balance if info else None)
+            if prag:
+                await alarma(f"🏆 Contul a trecut de {prag} $ (acum {info.balance:.0f})."
+                             + (" E momentul sa scoti cei 500 $ ai tai." if prag == 1000 else ""))
             for t in stil.ale_mele_noi(executor.inchise(stil.d["start"])):
                 pct = f" ({t['pct']:+.1f}% din cont)" if t["pct"] is not None else ""
                 await anunta(f"{'🟢' if t['profit'] > 0 else '🔴'} S-a inchis {t['side']} {t['symbol']} "
@@ -684,6 +710,7 @@ async def jurnalul_meu():
             if azi.tm_wday == 6 and azi.tm_hour >= 18 and stil.d["raport_la"] != zi:
                 stil.d["raport_la"] = zi
                 stil.salveaza()
+                await anunta(stil.raport_challenge(executor.info, {executor.id_trade(p) for p in executor.deschise()}, executor.sold()))
                 await anunta(stil.raport_meu() + "\n\n" + stil.raport(CFG["RISK_MAX"])
                              + "\n\n" + stil.text_risc(executor.sold()))
                 if stil.jurnal():

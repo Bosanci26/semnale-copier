@@ -106,9 +106,14 @@ class Executor:
                 self._reg = {}
         return self._reg
 
-    def _tine_minte(self, tid, sursa):
+    def info(self, tid):
+        """Ce stim despre un semnal: sursa, intrarea lui si a noastra, SL, risc %."""
+        x = self._registru().get(tid)
+        return x if isinstance(x, dict) else {"sursa": x} if x else {}
+
+    def _tine_minte(self, tid, sursa=None, **ce):
         reg = self._registru()
-        reg[tid] = sursa
+        reg[tid] = {**self.info(tid), **({"sursa": sursa} if sursa else {}), **ce}
         with open(self._reg_f + ".tmp", "w", encoding="utf-8") as f:
             json.dump(dict(list(reg.items())[-500:]), f)
         os.replace(self._reg_f + ".tmp", self._reg_f)
@@ -120,7 +125,7 @@ class Executor:
         return c[1] if len(c) >= 2 and c[0] == "cp" else None
 
     def e_strain(self, x):
-        return self._registru().get(self.id_trade(x)) == "alt"
+        return self.info(self.id_trade(x)).get("sursa") == "alt"
 
     def straine(self):
         """Semnalele straine care au acum pozitii deschise sau ordine in asteptare."""
@@ -177,17 +182,69 @@ class Executor:
             return None
         tid, p0 = ids.pop(), poz[0]
         self._tine_minte(tid, "dani")
+        lipsa = (self._risc_mentor() or self._risk_pct({"tps": [p.tp for p in poz]})) - (
+            self.info(tid).get("risc") or float(self.cfg.get("RISK_ALT") or 2))
+        return self._completeaza(tid, poz, lipsa, symbol)
+
+    def _completeaza(self, tid, poz, lipsa, symbol=None):
+        """Mai adauga `lipsa` % risc la un semnal deschis, cu acelasi SL si TP, daca pretul e inca langa intrare."""
+        p0 = poz[0]
         s = 1 if p0.type == mt5.POSITION_TYPE_BUY else -1
         tick = mt5.symbol_info_tick(p0.symbol)
         acum = (tick.ask if s == 1 else tick.bid) if tick else 0
-        lipsa = self._risk_pct({"tps": [p.tp for p in poz]}) - float(self.cfg.get("RISK_ALT") or 3)
         dist = s * (p0.price_open - p0.sl) if p0.sl else 0
         if lipsa <= 0 or dist <= 0 or not acum or not 0 < s * (acum - p0.sl) <= 1.25 * dist:
             return {"symbol": p0.symbol, "orders": [], "error": "pretul a plecat prea departe sau e deja pe BE, nu mai adaug"}
+        vechi = self.info(tid).get("risc") or 0
         r = self.execute({"symbol": symbol or p0.symbol, "side": "BUY" if s == 1 else "SELL", "order_type": "MARKET", "entry": None,
                           "sl": p0.sl, "sl_pips": None, "tps": [p.tp for p in poz if p.tp], "risk": None, "sursa": "dani", "id": tid},
                          risk_pct=lipsa)
+        if any(o.get("ok") for o in r.get("orders") or []):
+            self._tine_minte(tid, risc=round(vechi + lipsa, 1))
         return dict(r, symbol=p0.symbol)
+
+    def ca_dani(self, symbol, side, risc_lui, intrarea_lui):
+        """El a aratat cat risca la trade-ul asta: aduc trade-ul nostru la acelasi procent.
+        None = nu avem trade-ul; altfel text cu ce am facut."""
+        t = mt5.POSITION_TYPE_BUY if side == "BUY" else mt5.POSITION_TYPE_SELL
+        poz = [p for p in self.deschise(symbol) if p.type == t and self.info(self.id_trade(p)).get("sursa") == "dani"]
+        if not poz:
+            return None
+        tid = max((self.id_trade(p) for p in poz), key=lambda x: int(x, 16))
+        poz = [p for p in poz if self.id_trade(p) == tid]
+        self._tine_minte(tid, intrarea_lui=intrarea_lui, risc_lui=risc_lui)
+        nostru = self.info(tid).get("risc")
+        if not self._ca_el_pornit() or not nostru:
+            return f"El risca cam {risc_lui:g}%, noi {nostru or '?'}%."
+        if abs(risc_lui - nostru) <= 0.15 * nostru:
+            return f"Riscul e deja ca al lui: el cam {risc_lui:g}%, noi {nostru:g}%."
+        if risc_lui > nostru:
+            r = self._completeaza(tid, poz, risc_lui - nostru, symbol)
+            n = sum(o["lot"] for o in r.get("orders") or [] if o.get("ok"))
+            return (f"El risca cam {risc_lui:g}%, noi aveam {nostru:g}%: am mai adaugat {n:g} loturi." if n else
+                    f"El risca cam {risc_lui:g}%, noi {nostru:g}%. Nu am adaugat: {r.get('error') or 'ordin respins'}.")
+        if any((p.price_open - p.sl) * (1 if side == "BUY" else -1) <= 0 for p in poz if p.sl):
+            return f"El risca cam {risc_lui:g}%, noi {nostru:g}%, dar suntem deja pe BE, deci nu inchid nimic."
+        rez = self.inchide(poz, round((1 - risc_lui / nostru) * 100, 1))
+        n = sum(v for _, v, e in rez if e is None)
+        if not n:
+            return f"El risca doar {risc_lui:g}%, noi {nostru:g}%. Nu am putut micsora: {rez[0][2]}."
+        self._tine_minte(tid, risc=round(nostru * (1 - n / sum(p.volume for p in poz)), 1))
+        return f"El risca doar {risc_lui:g}%, noi aveam {nostru:g}%: am inchis {n:g} loturi."
+
+    def be_straine(self):
+        """La straine, BE repede: cand pretul a mers jumatate din distanta pana la SL (BE_ALT)."""
+        prag, gata = float(self.cfg.get("BE_ALT") or 0.5), []
+        for p in self.deschise():
+            if not p.sl or not self.e_strain(p):
+                continue
+            s = 1 if p.type == mt5.POSITION_TYPE_BUY else -1
+            tick = mt5.symbol_info_tick(p.symbol)
+            acum = (tick.bid if s == 1 else tick.ask) if tick else 0
+            dist = s * (p.price_open - p.sl)
+            if acum and dist > 0 and s * (acum - p.price_open) >= prag * dist:
+                gata.append(p)
+        return self.pune_be(gata)
 
     def muta(self, pozitii, sl=None, tp=None):
         """SL / TP nou, cerut de el. La TP cu mai multe pozitii se muta doar ultimul target. Nu largesc niciodata SL-ul."""
@@ -243,19 +300,27 @@ class Executor:
             p.append(f"aproape nu mai sunt bani liberi in cont (liber {a.margin_free:.2f} din {a.balance:.2f})")
         return p
 
+    def cont(self):
+        return mt5.account_info() if mt5 is not None and not self.dry else None
+
     def sold(self):
         info = mt5.account_info() if mt5 is not None else None
         return info.balance if info else None
 
     def _risc_mentor(self):
         """RISC_CA_EL: nu = doar observ (implicit); live = il copiez pe contul real; da = si pe demo."""
+        return self.risc_mentor(mt5.account_info().balance)[0] if self._ca_el_pornit() else None
+
+    def _ca_el_pornit(self):
         mod = str(self.cfg.get("RISC_CA_EL") or "nu").lower()
         if self.risc_mentor is None or self.dry or mt5 is None or mod == "nu":
-            return None
+            return False
         info = mt5.account_info()
-        if not info or (mod != "da" and info.trade_mode != mt5.ACCOUNT_TRADE_MODE_REAL):
-            return None
-        return self.risc_mentor(info.balance)[0]
+        return bool(info) and (mod == "da" or info.trade_mode == mt5.ACCOUNT_TRADE_MODE_REAL)
+
+    def risc_dani(self):
+        """Cat riscam acum la un trade de-al lui Dani."""
+        return self._risc_mentor() or self.risk_max
 
     def _risk_pct(self, sig):
         """1 TP = min (3%), 2-3 TP = mijloc (4%), 4+ TP = max (5%), impartit egal pe TP-uri:
@@ -336,7 +401,16 @@ class Executor:
         return round(sl, info.digits), f"{'low' if s == 1 else 'high'} {s * ales:g} pe {nume}, {cum}"
 
     # -- executie --
+    la_semnal = None     # functie(semnal, prins, motiv): jurnalul semnalelor
+
     def execute(self, sig, risk_pct=None):
+        r = self._execute(sig, risk_pct)
+        if self.la_semnal and not sig.get("id") and not self.dry:
+            bune = [o for o in r.get("orders") or [] if o.get("ok")]
+            self.la_semnal(sig, bool(bune), r.get("error") or (None if bune else "ordin respins de broker"))
+        return r
+
+    def _execute(self, sig, risk_pct=None):
         """sig = rezultatul din parser.parse_signal. Pune cate un ordin pe fiecare TP.
         risk_pct: risc fix pentru intrarea asta (planurile din video); None = min..max."""
         bsymbol = self._broker_symbol(sig["symbol"])
@@ -401,8 +475,8 @@ class Executor:
         rp = risk_pct if risk_pct is not None else self._risk_pct(sig)
         ca_el = self._risc_mentor()
         if strain:
-            rp = float(self.cfg.get("RISK_ALT") or 3)
-        elif ca_el:
+            rp = float(self.cfg.get("RISK_ALT") or 2)
+        elif ca_el and not sig.get("id"):      # la completari riscul e deja socotit
             rp = ca_el
         self.ultimul_risc = rp
         log.info("Risc ales: %.1f%% (semnal evaluat ca risc=%s)", rp, sig.get("risk") or "necunoscut")
@@ -430,7 +504,8 @@ class Executor:
         if not tid:
             self._nr = max(int(time.time()), getattr(self, "_nr", 0) + 1)     # unic si la doua semnale in aceeasi secunda
             tid = f"{self._nr:x}"
-            self._tine_minte(tid, "alt" if strain else "dani")
+            self._tine_minte(tid, "alt" if strain else "dani", symbol=sig["symbol"], side=side, risc=rp, sl=sl,
+                             intrarea_noastra=ref, intrarea_lui=sig.get("entry"))
         results = []
         for p in plan:
             results.append(self._send_one(dict(p, id=tid)))
@@ -488,7 +563,7 @@ class Executor:
             if pid in deschise or not intrari or len(ds) == len(intrari) or ds[-1].time < de_la:
                 continue
             profit, baza = sum(net(d) for d in ds), inainte[intrari[0].ticket]
-            out.append({"id": pid, "symbol": ds[0].symbol.upper(), "lots": round(sum(d.volume for d in intrari), 2),
+            out.append({"id": pid, "tid": self.id_trade(intrari[0]), "t": ds[-1].time, "symbol": ds[0].symbol.upper(), "lots": round(sum(d.volume for d in intrari), 2),
                         "side": "BUY" if intrari[0].type == mt5.DEAL_TYPE_BUY else "SELL", "profit": round(profit, 2),
                         "pct": round(profit / baza * 100, 2) if baza > 0 else None})
         return out

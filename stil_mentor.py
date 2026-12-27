@@ -194,6 +194,8 @@ class Stil:
     def adauga(self, r, sl_uri=None):
         """Intoarce doar ce e nou."""
         noi, desch = [], []
+        if r["balance"]:
+            self.d["sold_dani"] = r["balance"]
         ziua0 = time.strftime("%Y.%m.%d", time.localtime(self.d["start"]))
         for t in r["inchise"]:
             zi = str(t.get("time") or "").replace("-", ".")[:10]
@@ -265,8 +267,8 @@ class Stil:
         pct, n = self.risc_ca_el(sold)
         s = f"🎯 Cand contul lui era ca al tau ({sold / 2:.0f}-{sold * 2:.0f}): "
         if pct is None:
-            return s + f"am vazut {n} din {MIN_TRADEURI} trade-uri de care am nevoie."
-        return s + f"risca {pct:g}% pe trade (din {n} trade-uri). Doar observ, riscul tau nu se schimba."
+            return s + f"am vazut {n} din {MIN_TRADEURI} trade-uri. Pana atunci raman la riscul din setari."
+        return s + f"risca {pct:g}% pe trade (din {n} trade-uri). Atat riscam si noi la urmatorul."
 
     def pune_rationament(self, t, r):
         k = _cheie(dict(t, exit=None))
@@ -284,6 +286,75 @@ class Stil:
                      + (f"rezultat {fin['profit']:+.2f}" if fin else "inca deschis sau rezultat nevazut")
                      + ("\n" + text_rationament(t["rationament"]) if t.get("rationament") else ""))
         return "🧠 Cum gandeste el, trade cu trade\n\n" + "\n\n".join(L[-10:]) if L else ""
+
+    def riscul_trade(self, t):
+        """Riscul lui total pe perechea asta (cu toate pozitiile puse)."""
+        for x in self.d["riscuri"]:
+            if (x["simbol"], x["sens"]) == (t["symbol"], t["side"]) and t["entry"] in x["intrari"]:
+                return x["risc"]
+        return None
+
+    def cont(self, login):
+        """Cont nou (demo -> real): jurnalul nostru porneste de la zero, treptele lui Dani raman."""
+        vechi = self.d.get("login")
+        if login and vechi != login:
+            if vechi:
+                self.d.setdefault("arhiva", {})[str(vechi)] = {k: self.d.get(k) for k in ("start", "ale_mele", "semnale")}
+                self.d.update(start=time.time(), ale_mele=[], semnale=[], praguri=[])
+            self.d["login"] = login
+            self.salveaza()
+
+    def semnal(self, sig, prins, motiv=None):
+        self.d.setdefault("semnale", []).append({"t": time.time(), "symbol": sig.get("symbol"), "side": sig.get("side"),
+                                                  "sursa": sig.get("sursa") or "dani", "prins": prins, "motiv": motiv})
+        self.salveaza()
+
+    def prag_nou(self, sold):
+        """Primul prag al challenge-ului trecut acum, o singura data."""
+        trecute = self.d.setdefault("praguri", [])
+        noi = [x for x in (1000, 2500, 10000, 30000) if sold and sold >= x and x not in trecute]
+        if noi:
+            trecute += noi
+            self.salveaza()
+        return noi[-1] if noi else None
+
+    def raport_challenge(self, info, deschise, sold):
+        """info(tid) = ce stie executorul despre semnal; deschise = semnalele care mai au pozitii."""
+        grup = {}
+        for t in self.d["ale_mele"]:
+            if t.get("tid") and t["tid"] not in deschise and t.get("pct") is not None:
+                g = grup.setdefault(t["tid"], {"pct": 0, "t": 0})
+                g["pct"] += t["pct"]
+                g["t"] = max(g["t"], t["t"])
+        L = [f"🏆 Challenge: noi {sold or 0:.0f}" + (f", Dani {self.d['sold_dani']:.0f}" if self.d.get("sold_dani") else "")]
+        S = [x for x in self.d.get("semnale", []) if x["sursa"] == "dani"]
+        if S:
+            L.append(f"Semnale Dani: {len(S)}, prinse {sum(x['prins'] for x in S)}")
+            L += [f"   ratat {x['side']} {x['symbol']}: {x['motiv']}" for x in S if not x["prins"]][-5:]
+        for sursa, nume in (("dani", "Dani"), ("alt", "Straine")):
+            T = sorted(((g["t"], g["pct"] / i["risc"], i) for k, g in grup.items()
+                        if (i := info(k)).get("sursa") == sursa and i.get("risc")), key=lambda x: x[0])
+            if not T:
+                continue
+            R = [r for _, r, _ in T]
+            serie = cea_mai = 0
+            for r in R:
+                serie = serie + 1 if r < -0.1 else 0
+                cea_mai = max(cea_mai, serie)
+            L.append(f"{nume}: {len(R)} trade-uri, {sum(r > 0.1 for r in R)} castigate, {sum(r < -0.1 for r in R)} pierdute, "
+                     f"media {sum(R) / len(R):+.2f}R, cel mult {cea_mai} pierderi la rand")
+            if sursa == "dani":
+                b8 = bd = 500.0
+                for r in R:
+                    b8 *= max(0, 1 + 0.08 * r)
+                    bd *= max(0, 1 + (self.risc_ca_el(bd)[0] or 8) / 100 * r)
+                L.append(f"500 ar fi acum: {b8:.0f} cu 8%, {bd:.0f} riscand ca Dani")
+                dif = [(1 if i["side"] == "BUY" else -1) * (i["intrarea_noastra"] - i["intrarea_lui"]) / abs(i["intrarea_noastra"] - i["sl"])
+                       for _, _, i in T if i.get("intrarea_lui") and i.get("intrarea_noastra") and i.get("sl") and i["intrarea_noastra"] != i["sl"]]
+                if dif:
+                    L.append(f"Intram cu {sum(dif) / len(dif) * 100:+.0f}% din distanta pana la SL fata de el (plus = mai prost)")
+        L.append("(R = de cate ori riscul: -1R e un SL, +2R e castig dublu)")
+        return "\n".join(L)
 
     def ale_mele_noi(self, trades):
         """Trade-urile noastre (bot sau puse de mana) inchise de la ultima verificare."""
