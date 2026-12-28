@@ -45,6 +45,11 @@ class Planuri:
     def _atins_intre(self, p, bs, de_la):
         """A trecut deja pretul prin zona de la postarea video-ului? None = nu pot verifica."""
         t = self._tick(bs)
+        for _ in range(6):
+            if t:
+                break
+            time.sleep(0.5)
+            t = self._tick(bs)
         if not t:
             return None
         # MT5 da orele in ora brokerului; decalajul il scot din ultimul tick
@@ -53,7 +58,12 @@ class Planuri:
             dec = 2 * 3600   # piata inchisa: tick vechi
         # barele de 1 minut incepute dupa postare (bara in care a postat nu se pune)
         n = min(int((time.time() - de_la) / 60) + 3, 20000)
-        bare = mt5.copy_rates_from_pos(bs, mt5.TIMEFRAME_M1, 0, max(n, 3))
+        bare = None
+        for _ in range(6):      # la o pereche nefolosita, MT5 descarca istoricul abia la prima cerere
+            bare = mt5.copy_rates_from_pos(bs, mt5.TIMEFRAME_M1, 0, max(n, 3))
+            if bare is not None:
+                break
+            time.sleep(0.5)
         if bare is None:
             log.warning("fara istoric pe %s: %s", bs, mt5.last_error())
             return None
