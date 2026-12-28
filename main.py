@@ -277,6 +277,33 @@ async def paza_video():
 _directie = asyncio.Lock()
 
 
+async def vocea_din_video(m):
+    """Video de azi citit deja (sau de o versiune mai veche), fara transcrierea pastrata: scot doar vocea, fara trade-uri."""
+    T = stil.d.setdefault("transcrieri", {})
+    k = str(m.id)
+    if k in T or m.id in _video_in_lucru:
+        return T.get(k)
+    log.info("Video de azi (mesaj %s) fara transcriere pastrata: scot vocea.", k)
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            cale = await asyncio.wait_for(client.download_media(m, os.path.join(d, "video.mp4")), 900)
+            T[k] = (await asyncio.to_thread(video_plan.transcrie, cale, d))[:20000]
+        stil.salveaza()
+        return T[k]
+    except Exception as e:
+        log.exception("vocea din video")
+        await alarma(f"⚠️ Nu am putut scoate vocea din video-ul „{(m.message or '')[:60]}”: {str(e) or type(e).__name__}. Rezumatul e fara el.")
+        return None
+
+
+def _media_ciudata(m):
+    """Dani a pus ceva ce nu stiu sa citesc (nici poza, nici video): spun ce e, ca sa se poata repara."""
+    if not getattr(m, "media", None) or getattr(m, "photo", None) or _e_video(m) or getattr(m, "web_preview", None):
+        return None
+    f = getattr(m, "file", None)
+    return f"{type(m.media).__name__} {getattr(f, 'mime_type', '') or ''} {getattr(f, 'name', '') or ''}".strip()
+
+
 async def _directia_iar(ziua, incercare):
     await asyncio.sleep(180)
     await directia_zilei(ziua=ziua, incercare=incercare)
@@ -300,16 +327,21 @@ async def directia_zilei(la_pornire=False, ziua=None, incercare=1):
                         continue
                     ora = time.strftime("%H:%M", time.gmtime(m.date.timestamp() + 2 * 3600))
                     ultimul = max(ultimul, m.id)
-                    voce = stil.d.get("transcrieri", {}).get(str(m.id))
+                    voce = await vocea_din_video(m) if _e_video(m) else None
+                    if (ce := _media_ciudata(m)) and str(m.id) not in stil.d.setdefault("media_necunoscuta", []):
+                        stil.d["media_necunoscuta"].append(str(m.id))
+                        stil.salveaza()
+                        await alarma(f"⚠️ Dani a pus la {ora} ceva ce nu stiu sa citesc: {ce}. „{(m.message or '')[:80]}” Trimite-i lui Claude mesajul asta.")
                     if m.message or voce:
                         bucati.append(f"[{ora}] {m.message or ''}" + (f"\nVIDEO, ce spune:\n{voce}" if voce else ""))
                     if len(poze) < 6 and (i := await _imagine(m)):
                         poze.append((len(poze), i))
-            if not bucati or (la_pornire and stil.d.get("directie_la") == [azi, ultimul]):
+            if not bucati or (la_pornire and stil.d.get("directie_ver") == 2 and stil.d.get("directie_la") == [azi, ultimul]):
                 return
             luni = time.gmtime(ziua + 2 * 3600).tm_wday == 0
             r = await asyncio.to_thread(video_plan.directia, "\n\n".join(reversed(bucati)), poze[::-1], luni)
             if r:
+                stil.d["directie_ver"] = 2
                 stil.d["directie_la"], stil.d["directie"] = [azi, ultimul], r
                 stil.salveaza()
                 await anunta(video_plan.text_directie(r, luni))
