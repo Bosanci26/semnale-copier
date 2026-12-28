@@ -287,11 +287,59 @@ def descrie(sig):
 
 @client.on(events.NewMessage(chats=CANALE if CANALE else None))
 async def on_message(event):
-    if _e_video(event.message):
-        await proceseaza_video(event.message)
-        return
+    await primeste(event.message)
+
+
+def _tine(msg):
+    """Tin minte ce am primit (si peste repornire), ca sa vad ce a lipsit."""
+    M = stil.d.setdefault("mesaje", {})
+    M[str(msg.id)] = msg.message or ""
+    for k in sorted(M, key=int)[:-80]:
+        del M[k]
+    stil.salveaza()
+
+
+async def primeste(msg, doar_gestiune=False):
+    _tine(msg)
+    if _e_video(msg):
+        if not doar_gestiune:
+            await proceseaza_video(msg)
+        if not msg.message:
+            return
+        doar_gestiune = True      # textul de sub video poate cere BE sau inchidere
     async with _rand:
-        await proceseaza_mesaj(event.message)
+        try:
+            # un mesaj blocat nu are voie sa le tina pe loc pe urmatoarele
+            await asyncio.wait_for(proceseaza_mesaj(msg, doar_gestiune), 240)
+        except asyncio.TimeoutError:
+            await alarma(f"⚠️ M-am blocat la un mesaj de pe grup si am trecut mai departe. Uita-te tu: {(msg.message or '(poza)')[:200]}")
+
+
+async def prinde_ratate(la_sec=15):
+    """Telegram mai scapa mesaje, iar textul se poate adauga dupa poze. Recitesc des ultimele mesaje si iau ce lipseste."""
+    prima = not stil.d.get("mesaje")
+    while True:
+        try:
+            for ch in CANALE:
+                L = [m async for m in client.iter_messages(ch, limit=15)]
+                for m in reversed(L):
+                    varsta = time.time() - m.date.timestamp()
+                    stiut = stil.d.get("mesaje", {}).get(str(m.id))
+                    text = m.message or ""
+                    if prima:
+                        _tine(m)
+                    elif varsta < 10 or varsta > 86400 or stiut == text:
+                        continue
+                    elif stiut is None:
+                        log.info("Mesaj RATAT de Telegram, il iau acum (de acum %d min).", varsta / 60)
+                        await primeste(m, doar_gestiune=varsta > 900)     # semnal vechi: nu mai intru, dar BE / inchidere da
+                    elif text:
+                        log.info("Text adaugat sau schimbat dupa postare.")
+                        await primeste(m, doar_gestiune=bool(stiut) or varsta > 900)
+            prima = False
+        except Exception as e:
+            log.warning("mesaje ratate: %s", e)
+        await asyncio.sleep(la_sec)
 
 
 _V = "USD EUR GBP JPY CHF CAD AUD NZD".split()
@@ -350,7 +398,7 @@ async def simbol_din_raspuns(msg):
         return None
 
 
-async def proceseaza_mesaj(msg):
+async def proceseaza_mesaj(msg, doar_gestiune=False):
     text = (msg.message or "").strip()
     img = await _imagine(msg)
     if not text and not img:
@@ -386,6 +434,9 @@ async def proceseaza_mesaj(msg):
         await alarma(f"⚠️ El a scris de inchidere, dar a aparut o eroare: {e}. Uita-te tu.")
 
     # "am deschis si eu setup-ul de pe NZDJPY": ordinul care astepta intra acum la piata
+    if doar_gestiune:
+        _context[:] = inainte      # un mesaj vechi nu se leaga de semnalul urmator
+        return
     if (cui == "dani" and _A_INTRAT.search(text) and not _N_A_INTRAT.search(text) and not re.search(r"\bSL\b", text, re.I)):
         sym = simbolul(despre)
         r = executor.confirmat_de_el(sym)
@@ -440,6 +491,12 @@ async def proceseaza_mesaj(msg):
         return
     sig["sursa"] = cui
     _simbol_msg[msg.id] = sig["symbol"]
+    vechi = executor.acelasi_trade(sig) or stil.trade_terminat(sig)
+    if vechi:
+        log.info("Poza / mesajul arata un trade pe care il stim deja (%s %s, %s), nu intru din nou.", sig["side"], sig["symbol"], vechi)
+        await anunta(f"ℹ️ {sig['side']} {sig['symbol']}: e acelasi trade ({vechi}), nu intru inca o data.")
+        _context.clear()
+        return
     if e_duplicat(sig):
         r = executor.trece_la_dani(sig["symbol"]) if cui == "dani" else None
         if r is not None:
@@ -651,8 +708,9 @@ _INCHIDE = re.compile(r"(\u00eenchi[dsz]|inchi[dsz]|\bclos(e|ed|ing)\b|\bie[sș]
 
 async def inchidere_ceruta(text, cui="dani"):
     """"Inchidem", "am inchis", "luam jumatate". True daca mesajul a fost tratat aici."""
+    # la Dani citeste AI-ul orice mesaj cat avem trade-uri; formulele fixe rateaza ("asigurati... cu stop loss-ul peste intrari")
     muta = any(_MUTA.search(l) and re.search(r"\d", l) for l in text.splitlines())
-    if not muta and not _INCHIDE.search(text):
+    if cui != "dani" and not muta and not _INCHIDE.search(text):
         return False
     # mesajele straine nu ating trade-urile lui Dani si nici pe cele puse de mana
     poz, ast = ([x for x in l if cui == "dani" or executor.e_strain(x)] for l in (executor.deschise(), executor.in_asteptare()))
@@ -673,6 +731,12 @@ async def inchidere_ceruta(text, cui="dani"):
         sym = nume[0]
     L = []
     ale_lui = [p for p in executor.deschise(sym) if cui == "dani" or executor.e_strain(p)]
+    if act == "be":
+        for p, err in executor.pune_be(ale_lui):
+            L.append(f"   {p.symbol.upper()} {p.volume:g}: " + (f"SL mutat la intrare, {p.price_open:g}" if err is None
+                                                                  else f"⚠️ NU am mutat SL-ul, {err}"))
+        if not L:
+            log.info("%s e deja pe BE.", sym)
     if act in ("sl", "tp"):
         for p, err in executor.muta(ale_lui, **{act: pct}):
             L.append(f"   {p.symbol.upper()} {p.volume:g}: {act.upper()} mutat la {pct:g}" if err is None
@@ -787,6 +851,7 @@ def main():
     client.loop.create_task(paza_stop())
     client.loop.run_until_complete(previzualizare())
     client.loop.create_task(jurnalul_meu())
+    client.loop.create_task(prinde_ratate())
     client.run_until_disconnected()
 
 

@@ -184,10 +184,12 @@ def _models():
 
 INCHIDERE = (
     "A trading mentor posts in Romanian/English for students who copy his trades. Decide if THIS message tells them to act NOW on an "
-    "open trade, or says he himself has just done it. Output ONLY JSON: {\"action\": \"close\"|\"part\"|\"cancel\"|\"sl\"|\"tp\"|\"none\", "
+    "open trade, or says he himself has just done it. Output ONLY JSON: {\"action\": \"close\"|\"part\"|\"cancel\"|\"sl\"|\"tp\"|\"be\"|\"none\", "
     "\"percent\": number|null, \"price\": number|null, \"symbol\": string|null}. close = exit the whole trade now ('inchidem', 'am inchis', "
     "'iesim', 'close all'). part = take partial profit now (jumatate = 50; percent null if no amount is given). cancel = delete a pending "
-    "order / setup no longer valid. sl / tp = move the stop loss / the target of the open trade to an exact price given in the message, "
+    "order / setup no longer valid. be = protect the trade by moving the stop loss to / above the entry, in ANY wording and without an exact "
+    "price ('asigurati tranzactiile cu stop loss-ul peste intrari', 'SL la intrare', 'protejati pozitia', 'fara risc', 'break even'). "
+    "sl / tp = move the stop loss / the target of the open trade to an exact price given in the message, "
     "announced as being done now ('mutam SL la 3705', 'TP la 3735, il mutam mai sus' = tp 3735). "
     "none = everything else: a target or SL was hit by itself, results from the past, future or conditional plans ('daca ajunge... inchidem', "
     "'inchidem la 87.5'), negations ('nu inchideti'), market closed for holidays, general talk, new entries. If in doubt: none. "
@@ -222,7 +224,7 @@ def citeste_inchidere(text, deschise):
         return None
     # "Iesim": unul pune perechea singura deschisa, altul null; "jumatate": unul 50, altul null - e acelasi lucru
     r = [(x[0], x[1] or 50 if x[0] == "part" else x[1], x[2] or (deschise[0] if len(deschise) == 1 else None)) for x in r]
-    return r[0] if r[0] == r[1] and r[0][0] in ("close", "part", "cancel", "sl", "tp") and not (
+    return r[0] if r[0] == r[1] and r[0][0] in ("close", "part", "cancel", "sl", "tp", "be") and not (
         r[0][0] in ("sl", "tp") and r[0][1] is None) else ("difera", None, None)
 
 

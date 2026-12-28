@@ -614,6 +614,25 @@ class Executor:
         return out
 
     # -- BE: SL-ul mutat pe pretul de intrare --
+    def acelasi_trade(self, sig):
+        """El reposteaza graficul unui trade pe care il avem deja (si pus de mana). Un forward confirmat de Dani NU intra aici."""
+        if self.dry or mt5 is None or sig.get("sl") is None:
+            return None
+        buy = sig["side"] == "BUY"
+        for x in self.deschise(sig["symbol"]) + [o for o in self.in_asteptare()
+                                                 if o.symbol.lower() == self._broker_symbol(sig["symbol"]).lower()]:
+            e_buy = x.type in (mt5.POSITION_TYPE_BUY, mt5.ORDER_TYPE_BUY_LIMIT, mt5.ORDER_TYPE_BUY_STOP)
+            if e_buy != buy or (sig.get("sursa") == "dani" and self.e_strain(x)):
+                continue
+            i = self.info(self.id_trade(x))
+            intrare, sl = i.get("intrarea_lui") or x.price_open, i.get("sl") or x.sl
+            if sig.get("entry") is not None:
+                if abs(sig["entry"] - intrare) <= 0.25 * abs(sig["entry"] - sig["sl"]):
+                    return "e deschis" if x in self.deschise() else "asteapta deja"
+            elif sl and abs(sl - sig["sl"]) <= 0.1 * abs(x.price_open - sig["sl"]):
+                return "e deschis"
+        return None
+
     def pune_be(self, pozitii):
         """Intoarce [(pozitie, None daca a mers | motivul)]. Cele deja pe BE (sau mai bine) sunt sarite."""
         out = []

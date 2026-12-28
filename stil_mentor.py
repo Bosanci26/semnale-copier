@@ -290,6 +290,17 @@ class Stil:
                 return x
         return None
 
+    def trade_terminat(self, sig, zile=7):
+        """Grafic vechi repostat dupa ce trade-ul s-a terminat: aceeasi intrare si acelasi SL, aproape la fix."""
+        if sig.get("entry") is None or sig.get("sl") is None or sig.get("sursa") == "alt":
+            return None
+        for x in reversed(self.d.get("trades_dani", [])):
+            tol = 0.05 * abs(x["entry"] - x["sl"])
+            if ((x["symbol"], x["side"]) == (sig["symbol"], sig["side"]) and x["R"] is not None and time.time() - x["t"] < zile * 86400
+                    and abs(x["entry"] - sig["entry"]) <= tol and abs(x["sl"] - sig["sl"]) <= tol):
+                return "s-a terminat deja"
+        return None
+
     def trade_al(self, x):
         """Trade-ul din care vine un risc aflat: ultimul care se potriveste, dar pus INAINTE sa-l aflu."""
         for l in reversed(self.d.get("trades_dani", [])):
