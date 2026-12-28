@@ -197,25 +197,129 @@ async def paza_mt5():
 
 
 def _e_video(msg):
-    return bool(getattr(msg, "video", None) or getattr(msg, "video_note", None))
+    if getattr(msg, "video", None) or getattr(msg, "video_note", None):
+        return True
+    # inregistrarea de ecran trimisa ca fisier (.mov) nu are eticheta de video
+    f = getattr(msg, "file", None)
+    return (getattr(f, "mime_type", None) or "").startswith("video/") or (getattr(f, "name", None) or "").lower().endswith((".mov", ".mp4", ".mkv"))
+
+
+_video_in_lucru = set()
+VIDEO_INCERCARI = 3
 
 
 async def proceseaza_video(msg):
-    """Descarca video-ul, scoate planurile si le pune sub urmarire."""
-    if msg.id in planuri.date["video"]:
+    """Descarca video-ul, scoate planurile si le pune sub urmarire. Nu tace niciodata: spune cand incepe si cum s-a terminat."""
+    if msg.id in planuri.date["video"] or msg.id in _video_in_lucru:
         return
-    log.info("VIDEO nou (mesaj %s) - il analizez...", msg.id)
+    incercari = stil.d.setdefault("video_incercari", {})
+    k = str(msg.id)
+    if incercari.get(k, 0) >= VIDEO_INCERCARI:
+        if k not in stil.d.setdefault("video_abandonat", []):
+            stil.d["video_abandonat"].append(k)
+            stil.salveaza()
+            await alarma(f"⚠️ Video-ul „{(msg.message or '')[:60]}” nu a putut fi citit din {VIDEO_INCERCARI} incercari. Uita-te tu la el.")
+        return
+    _video_in_lucru.add(msg.id)
     try:
+        incercari[k] = incercari.get(k, 0) + 1
+        stil.salveaza()
+        cui, nume = await al_cui(msg)
+        f = getattr(msg, "file", None)
+        mb, sec = (getattr(f, "size", None) or 0) / 1e6, getattr(f, "duration", None) or 0
+        await anunta(f"🎥 Am primit un video de la {'Dani' if cui == 'dani' else nume}: „{(msg.message or 'fara titlu')[:80]}”"
+                     + (f" ({sec / 60:.0f} min, {mb:.0f} MB)" if sec else "") + ". Il citesc, dureaza cateva minute.")
         with tempfile.TemporaryDirectory() as d:
-            cale = await client.download_media(msg, os.path.join(d, "video.mp4"))
-            r = await asyncio.to_thread(video_plan.analizeaza, cale, msg.message or "")
-        noi = planuri.adauga(r["planuri"], msg.id, msg.date.timestamp(), (await al_cui(msg))[0])
+            cale = await asyncio.wait_for(client.download_media(msg, os.path.join(d, "video.mp4")), 900)
+            if not cale:
+                raise RuntimeError("Telegram nu mi-a dat fisierul")
+            r = await asyncio.wait_for(asyncio.to_thread(video_plan.analizeaza, cale, msg.message or ""), 1200)
+        stil.d.setdefault("transcrieri", {})[k] = r["transcriere"][:20000]
+        for x in sorted(stil.d["transcrieri"], key=int)[:-6]:
+            del stil.d["transcrieri"][x]
+        noi = planuri.adauga(r["planuri"], msg.id, msg.date.timestamp(), cui)
     except Exception as e:
         log.exception("video neanalizat")
-        await anunta(f"⚠️ Nu am putut analiza video-ul de pe War Zone: {e}")
+        mai = VIDEO_INCERCARI - incercari[k]
+        if mai <= 0:
+            stil.d.setdefault("video_abandonat", []).append(k)
+            stil.salveaza()
+        await alarma(f"⚠️ Nu am putut citi video-ul „{(msg.message or '')[:60]}”: {str(e) or type(e).__name__}. "
+                     + (f"Mai incerc de {mai} ori." if mai > 0 else "Nu mai incerc, uita-te tu la el."))
         return
+    finally:
+        _video_in_lucru.discard(msg.id)
     log.info("TRANSCRIERE:\n%s", r["transcriere"])
     await raporteaza(f"🎥 Analiza video: {msg.message or ''}", r, noi, msg)
+    if cui == "dani":
+        await directia_zilei(ziua=msg.date.timestamp())
+
+
+async def citeste_ziua():
+    """La pornire: intai video-urile necitite, apoi rezumatul a tot ce s-a postat azi."""
+    try:
+        await video_recente()
+    except Exception as e:
+        log.warning("video la pornire: %s", e)
+    await directia_zilei(la_pornire=True)
+
+
+async def paza_video():
+    """Video-urile din ultima zi care n-au iesit (sau nu au ajuns): le iau din nou."""
+    while True:
+        await asyncio.sleep(300)
+        try:
+            await video_recente(24)
+        except Exception as e:
+            log.warning("paza video: %s", e)
+
+
+_directie = asyncio.Lock()
+
+
+async def _directia_iar(ziua, incercare):
+    await asyncio.sleep(180)
+    await directia_zilei(ziua=ziua, incercare=incercare)
+
+
+async def directia_zilei(la_pornire=False, ziua=None, incercare=1):
+    """Tot ce a postat Dani azi (text, poze, vocea din video) -> ce directie are pe fiecare pereche. Lunea e directia saptamanii."""
+    async with _directie:
+        try:
+            ziua = ziua or time.time()
+            azi = time.strftime("%Y-%m-%d", time.gmtime(ziua + 2 * 3600))      # ziua Romaniei
+            bucati, poze, ultimul = [], [], 0
+            for ch in CANALE:
+                async for m in client.iter_messages(ch, limit=80):
+                    a_lui = time.strftime("%Y-%m-%d", time.gmtime(m.date.timestamp() + 2 * 3600))
+                    if a_lui > azi:
+                        continue
+                    if a_lui < azi:
+                        break
+                    if (await al_cui(m))[0] != "dani":
+                        continue
+                    ora = time.strftime("%H:%M", time.gmtime(m.date.timestamp() + 2 * 3600))
+                    ultimul = max(ultimul, m.id)
+                    voce = stil.d.get("transcrieri", {}).get(str(m.id))
+                    if m.message or voce:
+                        bucati.append(f"[{ora}] {m.message or ''}" + (f"\nVIDEO, ce spune:\n{voce}" if voce else ""))
+                    if len(poze) < 6 and (i := await _imagine(m)):
+                        poze.append((len(poze), i))
+            if not bucati or (la_pornire and stil.d.get("directie_la") == [azi, ultimul]):
+                return
+            luni = time.gmtime(ziua + 2 * 3600).tm_wday == 0
+            r = await asyncio.to_thread(video_plan.directia, "\n\n".join(reversed(bucati)), poze[::-1], luni)
+            if r:
+                stil.d["directie_la"], stil.d["directie"] = [azi, ultimul], r
+                stil.salveaza()
+                await anunta(video_plan.text_directie(r, luni))
+            elif incercare < 3:
+                _sarcini.append(asyncio.create_task(_directia_iar(ziua, incercare + 1)))
+            else:
+                await anunta("⚠️ Nu am putut face rezumatul zilei: AI-ul nu a raspuns de 3 ori.")
+        except Exception as e:
+            log.exception("directia")
+            await anunta(f"⚠️ Nu am putut face rezumatul zilei: {e}")
 
 
 async def raporteaza(titlu, r, noi, msg):
@@ -251,13 +355,16 @@ async def urmareste_planurile():
 
 
 async def video_recente(ore=48):
-    """La pornire: video-urile din ultimele 48h pe care nu le-am citit inca."""
+    """Video-urile din ultimele ore pe care nu le-am citit inca, de la vechi la nou."""
     for ch in CANALE:
-        async for m in client.iter_messages(ch, limit=60):
+        L = []
+        async for m in client.iter_messages(ch, limit=100):
             if time.time() - m.date.timestamp() > ore * 3600:
                 break
             if _e_video(m):
-                await proceseaza_video(m)
+                L.append(m)
+        for m in reversed(L):
+            await proceseaza_video(m)
 
 
 _last_ai_alert = 0
@@ -337,11 +444,11 @@ async def poza_fara_text(cand):
 async def primeste(msg, doar_gestiune=False):
     _tine(msg)
     if _e_video(msg):
-        if not doar_gestiune:
-            await proceseaza_video(msg)
+        if not doar_gestiune or time.time() - msg.date.timestamp() < 86400:
+            _sarcini.append(asyncio.create_task(proceseaza_video(msg)))     # dureaza minute, nu tine pe loc mesajele
         if not msg.message:
             return
-        doar_gestiune = True      # textul de sub video poate cere BE sau inchidere
+        doar_gestiune = True      # textul de sub video poate cere BE sau inchidere, imediat
     async with _rand:
         inainte = _anunturi[0]
         try:
@@ -358,9 +465,10 @@ async def primeste(msg, doar_gestiune=False):
             log.warning("raspuns la mesaj: %s", e)
 
 
-async def prinde_ratate(la_sec=15):
+async def prinde_ratate(la_sec=15, prima=None):
     """Telegram mai scapa mesaje, iar textul se poate adauga dupa poze. Recitesc des ultimele mesaje si iau ce lipseste."""
-    prima = not stil.d.get("mesaje")
+    if prima is None:
+        prima = not stil.d.get("mesaje")
     while True:
         try:
             for ch in CANALE:
@@ -370,7 +478,8 @@ async def prinde_ratate(la_sec=15):
                     stiut = stil.d.get("mesaje", {}).get(str(m.id))
                     text = m.message or ""
                     if prima:
-                        _tine(m)
+                        if stiut is None:
+                            _tine(m)
                     elif varsta < 10 or varsta > 86400 or stiut == text:
                         continue
                     elif stiut is None:
@@ -418,9 +527,17 @@ async def al_cui(msg):
         cine = await msg.get_sender()
         nume = " ".join(x for x in (_nume(cine), getattr(msg, "post_author", None)) if x) or "necunoscut"
         if _e_dani(nume):
+            if msg.sender_id and stil.d.get("dani_id") != msg.sender_id:
+                stil.d["dani_id"] = msg.sender_id      # il recunosc si cand Telegram nu-mi mai da numele
+                stil.salveaza()
             return "dani", nume
+        if msg.sender_id and msg.sender_id == stil.d.get("dani_id"):
+            return "dani", "Dani"
         if msg.sender_id not in _roluri:
-            _roluri[msg.sender_id] = bool((await client.get_permissions(msg.chat_id, msg.sender_id)).is_creator)
+            try:
+                _roluri[msg.sender_id] = bool((await client.get_permissions(msg.chat_id, msg.sender_id)).is_creator)
+            except Exception:       # in grup doar adminii pot intreba rolul altora
+                _roluri[msg.sender_id] = False
         return ("dani" if _roluri[msg.sender_id] else "alt"), nume
     except Exception as e:
         log.warning("nu stiu al cui e mesajul: %s", e)
@@ -469,7 +586,7 @@ async def proceseaza_mesaj(msg, doar_gestiune=False):
         await alarma(f"⚠️ El a cerut BE, dar nu am putut muta SL-ul: {e}. Muta-l tu.")
 
     try:
-        if text and await inchidere_ceruta(despre, cui):
+        if text and await inchidere_ceruta(despre, cui, msg):
             _context.clear()
             return
     except Exception as e:
@@ -529,7 +646,7 @@ async def proceseaza_mesaj(msg, doar_gestiune=False):
         await alerta_ai_jos()
     if sig.get("needs_review"):
         if sig.get("symbol"):
-            stil.semnal(dict(sig, sursa=cui), False, "citit diferit de cele doua modele")
+            stil.semnal(dict(sig, sursa=cui, sl=None), False, "citit diferit de cele doua modele")
         await anunta(f"🔎 Semnal citit DIFERIT de cele doua modele, nu intru: {descrie(sig)}. Uita-te tu pe grup.")
         return
     sig["sursa"] = cui
@@ -541,7 +658,7 @@ async def proceseaza_mesaj(msg, doar_gestiune=False):
         _context.clear()
         return
     if e_duplicat(sig):
-        r = executor.trece_la_dani(sig["symbol"]) if cui == "dani" else None
+        r = executor.trece_la_dani(sig["symbol"], sig["side"]) if cui == "dani" else None
         if r is not None:
             n = sum(1 for o in r["orders"] if o.get("ok"))
             await anunta(f"✅ {sig['symbol']}: il aveam deja de la altcineva, acum l-a dat si Dani. "
@@ -743,7 +860,7 @@ async def be_cerut_de_el(text, cui="dani"):
         await alarma(text_be(rez, "a zis el" if cere else "el zice ca TP1 e atins"))
     elif cere:
         await anunta("🛡 Dani cere BE, iar SL-ul e deja la intrare sau mai bine.")
-    return cere and not re.search(r"\b(buy|sell|cump[a\u0103]r|v[a\u00e2]nd)", text, re.I)
+    return cere and not _ADAUGA.search(text) and not re.search(r"\b(buy|sell|cump[a\u0103]r|v[a\u00e2]nd)", text, re.I)
 
 
 _MUTA = re.compile(r"\b(mut|modific|schimb|trag|ridic|cobor|urc|str[aâ]ng|move)\w*", re.I)
@@ -751,7 +868,46 @@ _INCHIDE = re.compile(r"(\u00eenchi[dsz]|inchi[dsz]|\bclos(e|ed|ing)\b|\bie[sș]
                       r"\banul(a|ă|am|ăm|at|ati|a[tț]i|ez)|\bcancel|\bexit\b|\bprofit)", re.I)
 
 
-async def inchidere_ceruta(text, cui="dani"):
+_ADAUGA = re.compile(r"\b(mai|putem|puteti|pute[tț]i)\b[^.\n]{0,25}\b(ad[aă]ug|intr[aă]m|intra|lu[aă]m|deschid)", re.I)
+
+
+async def adauga_pozitii(sym, msg):
+    """"Mai putem adauga pozitii cu SL si TP identice": porneste de la pozitia pe care o avem, niciodata in alt sens."""
+    mid = str(getattr(msg, "id", ""))
+    facute = stil.d.setdefault("adaugate", [])
+    if mid and mid in facute:
+        return      # mesajul a fost doar corectat
+    if msg is not None and time.time() - msg.date.timestamp() > 900:
+        await alarma(f"⚠️ Dani a zis sa mai adaugam pe {sym}, dar mesajul e vechi de peste 15 minute. NU am intrat, hotaraste tu.")
+        return
+    poz = [p for p in executor.deschise(sym) if not executor.e_strain(p)]
+    if not poz or len({p.type for p in poz}) != 1:
+        await alarma(f"⚠️ Dani zice sa mai adaugam pe {sym}, dar " + ("nu avem pozitia lui" if not poz else "avem pozitii in ambele sensuri")
+                     + ". NU am intrat, uita-te tu.")
+        return
+    side = executor.sensul(poz[0])
+    s, acum = (1 if side == "BUY" else -1), executor._pret({"symbol": sym, "side": side})
+    lui = stil.trade_lui(sym, side, poz[0].price_open)
+    bun = [x for x in (executor.info(executor.id_trade(poz[0])).get("sl"), lui and lui["R"] is None and lui["sl"], poz[0].sl)
+           if x and acum and s * (acum - x) > 0]
+    tps = sorted({p.tp for p in poz if p.tp and acum and s * (p.tp - acum) > 0})
+    if not bun or not tps:
+        await alarma(f"⚠️ Dani zice sa mai adaugam pe {sym}, dar nu stiu sigur " + ("SL-ul" if not bun else "TP-ul") + " lui. NU am intrat.")
+        return
+    if mid:
+        facute.append(mid)       # inainte de ordin: la o cadere nu adauga de doua ori
+        del facute[:-50]
+        stil.salveaza()
+    r = await asyncio.to_thread(executor.execute, {"symbol": sym, "side": side, "order_type": "MARKET", "entry": None, "sl": bun[0],
+                                                     "sl_pips": None, "tps": tps, "risk": None, "sursa": "dani", "adaugare": True,
+                                                     "parinte": executor.id_trade(poz[0])})
+    bune = [o for o in r.get("orders") or [] if o.get("ok")]
+    await alarma(f"➕ Dani zice sa mai adaugam pe {sym}: " + (
+        f"am mai intrat {side}, SL {bun[0]:g}\n" + "\n".join(f"   {o['lot']} lot -> TP {o['tp']:g}" for o in bune)
+        + f"\n   risc {executor.ultimul_risc:g}%" if bune else f"NU am intrat: {r.get('error') or 'ordin respins'}"))
+
+
+async def inchidere_ceruta(text, cui="dani", msg=None):
     """"Inchidem", "am inchis", "luam jumatate". True daca mesajul a fost tratat aici."""
     # la Dani citeste AI-ul orice mesaj cat avem trade-uri; formulele fixe rateaza ("asigurati... cu stop loss-ul peste intrari")
     muta = any(_MUTA.search(l) and re.search(r"\d", l) for l in text.splitlines())
@@ -760,6 +916,8 @@ async def inchidere_ceruta(text, cui="dani"):
     # mesajele straine nu ating trade-urile lui Dani si nici pe cele puse de mana
     poz, ast = ([x for x in l if cui == "dani" or executor.e_strain(x)] for l in (executor.deschise(), executor.in_asteptare()))
     if not poz and not ast:
+        if cui == "dani" and _ADAUGA.search(text) and re.search(r"identic|la fel|acela[sș]i|pozi[tț]i", text, re.I):
+            await alarma(f"⚠️ Dani zice sa mai adaugam, dar nu avem trade-ul lui. NU am intrat. „{text[:200]}”")
         return False
     nume = sorted({x.symbol.upper() for x in poz + ast})
     r = await asyncio.to_thread(ai_parser.citeste_inchidere, text, nume)
@@ -776,6 +934,11 @@ async def inchidere_ceruta(text, cui="dani"):
         sym = nume[0]
     L = []
     ale_lui = [p for p in executor.deschise(sym) if cui == "dani" or executor.e_strain(p)]
+    if act == "add":
+        if cui != "dani":
+            return False
+        await adauga_pozitii(sym, msg)
+        return True
     if act == "be":
         for p, err in executor.pune_be(ale_lui):
             L.append(f"   {p.symbol.upper()} {p.volume:g}: " + (f"SL mutat la intrare, {p.price_open:g}" if err is None
@@ -883,12 +1046,13 @@ async def previzualizare(n=3):   # fiecare mesaj costa doua intrebari la AI
 
 def main():
     executor.connect()
+    prima = not stil.d.get("mesaje")      # inainte sa inceapa sa asculte, altfel mesajele vechi par ratate
     log.info("Pornit. DRY_RUN=%s. Ascult canalele: %s",
              CFG["DRY_RUN"], CANALE or "(toate)")
     log.info("Prima data va cere codul de logare Telegram (de pe telefonul tau).")
     client.start()
     client.loop.create_task(urmareste_planurile())
-    client.loop.create_task(video_recente())
+    client.loop.create_task(citeste_ziua())
     client.loop.create_task(paza_creditului())
     client.loop.create_task(puls())
     client.loop.create_task(paza_mt5())
@@ -896,7 +1060,8 @@ def main():
     client.loop.create_task(paza_stop())
     client.loop.run_until_complete(previzualizare())
     client.loop.create_task(jurnalul_meu())
-    client.loop.create_task(prinde_ratate())
+    client.loop.create_task(prinde_ratate(prima=prima))
+    client.loop.create_task(paza_video())
     client.run_until_disconnected()
 
 

@@ -276,7 +276,7 @@ class Stil:
             return
         T = self.d.setdefault("trades_dani", [])
         v = self.trade_lui(sig["symbol"], sig["side"], intrare)
-        if v and time.time() - v["t"] < 3 * 86400 and v.get("R") is None:
+        if v and not sig.get("adaugare") and time.time() - v["t"] < 3 * 86400 and v.get("R") is None:
             v["tid"] = tid or v.get("tid")
         else:
             T.append({"t": time.time(), "symbol": sig["symbol"], "side": sig["side"], "entry": intrare, "sl": sig["sl"],

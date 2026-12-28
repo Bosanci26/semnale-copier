@@ -74,6 +74,10 @@ class Planuri:
                     p.update(auto=False, motiv="nu am putut verifica pretul de la postare")
                 elif atins:
                     p["stare"] = "zona deja atinsa"
+            # un video vechi citit tarziu nu are voie sa bata o analiza mai noua
+            if p["stare"] == "asteapta" and any(v["symbol"] == p["symbol"] and v["msg"] != msg_id and v["postat"] > postat
+                                                for v in self.date["planuri"]):
+                p["stare"] = "inlocuit de o analiza mai noua"
             if p["stare"] == "asteapta":   # analiza noua pe aceeasi pereche o inlocuieste pe cea veche
                 for v in self.active():
                     if v["symbol"] == p["symbol"] and v["msg"] != msg_id:
@@ -139,13 +143,17 @@ class Planuri:
     def _intra(self, p, pret):
         """Intrare la piata. Fara SL de la el: dupa ultimul high/low."""
         bs, de_unde = p["broker"], "de la el"
-        if mt5.positions_get(symbol=bs):
-            r = self.ex.trece_la_dani(p["symbol"]) if p.get("sursa", "dani") == "dani" else None
-            if r is not None:
-                n = sum(1 for o in r["orders"] if o.get("ok"))
-                return True, f"✅ {p['symbol']}: aveam trade-ul de la altcineva, acum e al lui Dani" + (
-                    f", am completat riscul ({n} ordine)." if n else f". Nu am marit: {r.get('error') or 'ordin respins'}.")
+        dani = p.get("sursa", "dani") == "dani"
+        ale = self.ex.deschise(p["symbol"])
+        r = self.ex.trece_la_dani(p["symbol"], p["side"]) if dani else None
+        if r is not None:
+            n = sum(1 for o in r["orders"] if o.get("ok"))
+            return True, f"✅ {p['symbol']}: aveam trade-ul de la altcineva, acum e al lui Dani" + (
+                f", am completat riscul ({n} ordine)." if n else f". Nu am marit: {r.get('error') or 'ordin respins'}.")
+        if [x for x in ale if not (dani and self.ex.e_strain(x))]:
             return False, f"ai deja pozitie deschisa pe {p['symbol']}"
+        if any(o.symbol.lower() == bs.lower() and not (dani and self.ex.e_strain(o)) for o in self.ex.in_asteptare()):
+            return False, f"ai deja un ordin in asteptare pe {p['symbol']}, intra acela"
         sl = p["sl"]
         if sl is None:
             sl, de_unde = self.ex.sl_din_swing(bs, p["side"], p.get("tf"), p.get("swing"))

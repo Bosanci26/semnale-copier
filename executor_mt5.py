@@ -173,10 +173,14 @@ class Executor:
                 rand = 0
         return False
 
-    def trece_la_dani(self, symbol=None):
+    @staticmethod
+    def sensul(p):
+        return "BUY" if p.type == mt5.POSITION_TYPE_BUY else "SELL"
+
+    def trece_la_dani(self, symbol=None, side=None):
         """Era semnal strain si acum a intrat si Dani: nu mai ocupa loc de strain, iar riscul se completeaza pana la al lui Dani.
         None = nu avem niciun trade strain pe perechea asta."""
-        poz = [p for p in self.deschise(symbol) if self.e_strain(p)]
+        poz = [p for p in self.deschise(symbol) if self.e_strain(p) and side in (None, self.sensul(p))]
         ids = {self.id_trade(p) for p in poz}
         if len(ids) != 1:
             return None
@@ -213,7 +217,9 @@ class Executor:
         tid = max((self.id_trade(p) for p in poz), key=lambda x: int(x, 16))
         poz = [p for p in poz if self.id_trade(p) == tid]
         self._tine_minte(tid, intrarea_lui=intrarea_lui, risc_lui=risc_lui)
-        nostru = self.info(tid).get("risc")
+        # cu tot cu pozitiile adaugate pe acelasi trade
+        ids = {self.id_trade(p) for p in self.deschise(symbol) if p.type == t and self.info(self.id_trade(p)).get("sursa") == "dani"}
+        nostru = round(sum(self.info(i).get("risc") or 0 for i in ids), 1)
         if not self._ca_el_pornit() or not nostru:
             return f"El risca cam {risc_lui:g}%, noi {nostru or '?'}%."
         if abs(risc_lui - nostru) <= 0.15 * nostru:
@@ -225,11 +231,14 @@ class Executor:
                     f"El risca cam {risc_lui:g}%, noi {nostru:g}%. Nu am adaugat: {r.get('error') or 'ordin respins'}.")
         if any((p.price_open - p.sl) * (1 if side == "BUY" else -1) <= 0 for p in poz if p.sl):
             return f"El risca cam {risc_lui:g}%, noi {nostru:g}%, dar suntem deja pe BE, deci nu inchid nimic."
+        poz = [p for p in self.deschise(symbol) if p.type == t and self.id_trade(p) in ids]
         rez = self.inchide(poz, round((1 - risc_lui / nostru) * 100, 1))
         n = sum(v for _, v, e in rez if e is None)
         if not n:
             return f"El risca doar {risc_lui:g}%, noi {nostru:g}%. Nu am putut micsora: {rez[0][2]}."
-        self._tine_minte(tid, risc=round(nostru * (1 - n / sum(p.volume for p in poz)), 1))
+        ramas = 1 - n / sum(p.volume for p in poz)
+        for i in ids:
+            self._tine_minte(i, risc=round((self.info(i).get("risc") or 0) * ramas, 1))
         return f"El risca doar {risc_lui:g}%, noi aveam {nostru:g}%: am inchis {n:g} loturi."
 
     def be_straine(self):
@@ -468,6 +477,9 @@ class Executor:
         side = sig["side"]
         otype = sig["order_type"]
 
+        if not tps:
+            return {"error": "pretul a trecut deja de targeturi"}
+
         # ne asiguram ca simbolul exista si e pornit la broker
         if not self.dry and mt5 is not None:
             if not mt5.symbol_select(bsymbol, True):
@@ -550,7 +562,8 @@ class Executor:
             self._nr = max(int(time.time()), getattr(self, "_nr", 0) + 1)     # unic si la doua semnale in aceeasi secunda
             tid = f"{self._nr:x}"
             self._tine_minte(tid, "alt" if strain else "dani", symbol=sig["symbol"], side=side, risc=rp, sl=sl,
-                             intrarea_noastra=ref, intrarea_lui=sig.get("entry"))
+                             intrarea_noastra=ref, intrarea_lui=sig.get("entry"), parinte=sig.get("parinte"),
+                             din_plan=sig.get("risk") == "video")
         results = []
         for p in plan:
             results.append(self._send_one(dict(p, id=tid)))
@@ -625,6 +638,8 @@ class Executor:
             if e_buy != buy or (sig.get("sursa") == "dani" and self.e_strain(x)):
                 continue
             i = self.info(self.id_trade(x))
+            if i.get("din_plan") and x in self.deschise():
+                return "e deschis, am intrat din analiza lui"      # planul si semnalul scris de dupa = acelasi trade
             intrare, sl = i.get("intrarea_lui") or x.price_open, i.get("sl") or x.sl
             if sig.get("entry") is not None:
                 if abs(sig["entry"] - intrare) <= 0.25 * abs(sig["entry"] - sig["sl"]):
