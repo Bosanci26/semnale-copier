@@ -125,8 +125,12 @@ async def _imagine(msg):
         return None
 
 
+_anunturi = [0]
+
+
 async def anunta(text):
     """Mesaj la tine, in Saved Messages."""
+    _anunturi[0] += 1
     log.info("ANUNT: %s", text)
     try:
         await client.send_message("me", text)
@@ -137,6 +141,7 @@ async def anunta(text):
 async def alarma(text):
     """Ca anunta(), dar ca memento programat peste un minut: la mementouri Telegram suna."""
     log.warning("ALARMA: %s", text)
+    _anunturi[0] += 1
     try:
         await client.send_message("me", text, schedule=timedelta(seconds=60))
     except Exception:
@@ -299,6 +304,36 @@ def _tine(msg):
     stil.salveaza()
 
 
+_ultimul_text = [0.0]
+_poza_anuntata = [0.0]
+
+
+def _avem_trade():
+    return bool(executor.deschise() or executor.in_asteptare())
+
+
+async def spune_ce_am_facut(msg, inainte):
+    """Cat avem trade-uri, orice mesaj al lui Dani primeste un raspuns: ori ce am facut, ori ca n-am facut nimic."""
+    text = (msg.message or "").strip()
+    if text:
+        _ultimul_text[0] = time.time()
+    if not _avem_trade() or (await al_cui(msg))[0] != "dani":
+        return
+    if text:
+        if _anunturi[0] == inainte:
+            await anunta(f"👁 Dani: „{text[:300]}”\n   -> NU am schimbat nimic la trade-uri. Daca cerea ceva, fa tu si spune-mi.")
+    elif getattr(msg, "photo", None):
+        _sarcini.append(asyncio.create_task(poza_fara_text(time.time())))
+
+
+async def poza_fara_text(cand):
+    """Poze fara niciun cuvant: astept un minut textul, apoi iti spun (o data pe grup de poze)."""
+    await asyncio.sleep(60)
+    if _ultimul_text[0] < cand - 60 and _poza_anuntata[0] < cand - 60:
+        _poza_anuntata[0] = time.time()
+        await alarma("👁 Dani a pus poze, dar la mine NU a ajuns niciun text. Uita-te pe grup daca cere ceva la trade-uri.")
+
+
 async def primeste(msg, doar_gestiune=False):
     _tine(msg)
     if _e_video(msg):
@@ -308,11 +343,19 @@ async def primeste(msg, doar_gestiune=False):
             return
         doar_gestiune = True      # textul de sub video poate cere BE sau inchidere
     async with _rand:
+        inainte = _anunturi[0]
         try:
             # un mesaj blocat nu are voie sa le tina pe loc pe urmatoarele
             await asyncio.wait_for(proceseaza_mesaj(msg, doar_gestiune), 240)
         except asyncio.TimeoutError:
             await alarma(f"⚠️ M-am blocat la un mesaj de pe grup si am trecut mai departe. Uita-te tu: {(msg.message or '(poza)')[:200]}")
+        except Exception as e:
+            log.exception("mesaj neprelucrat")
+            await alarma(f"⚠️ Eroare la un mesaj de pe grup: {e}. Uita-te tu: {(msg.message or '(poza)')[:200]}")
+        try:
+            await spune_ce_am_facut(msg, inainte)
+        except Exception as e:
+            log.warning("raspuns la mesaj: %s", e)
 
 
 async def prinde_ratate(la_sec=15):
@@ -698,6 +741,8 @@ async def be_cerut_de_el(text, cui="dani"):
     rez = executor.pune_be(poz)
     if rez:
         await alarma(text_be(rez, "a zis el" if cere else "el zice ca TP1 e atins"))
+    elif cere:
+        await anunta("🛡 Dani cere BE, iar SL-ul e deja la intrare sau mai bine.")
     return cere and not re.search(r"\b(buy|sell|cump[a\u0103]r|v[a\u00e2]nd)", text, re.I)
 
 
@@ -736,7 +781,7 @@ async def inchidere_ceruta(text, cui="dani"):
             L.append(f"   {p.symbol.upper()} {p.volume:g}: " + (f"SL mutat la intrare, {p.price_open:g}" if err is None
                                                                   else f"⚠️ NU am mutat SL-ul, {err}"))
         if not L:
-            log.info("%s e deja pe BE.", sym)
+            await anunta(f"🛡 {sym}: Dani cere BE, iar SL-ul e deja la intrare sau mai bine.")
     if act in ("sl", "tp"):
         for p, err in executor.muta(ale_lui, **{act: pct}):
             L.append(f"   {p.symbol.upper()} {p.volume:g}: {act.upper()} mutat la {pct:g}" if err is None
