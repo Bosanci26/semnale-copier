@@ -778,6 +778,23 @@ class Executor:
                     rau += 1
         return n, rau
 
+    def curata_limite(self, ore=24):
+        """Limita de adaugare are rost doar cat traieste trade-ul: o sterg daca pozitia de baza s-a inchis sau au trecut 24 de ore."""
+        out = []
+        for o in self.in_asteptare():
+            i = self.info(self.id_trade(o))
+            if not i.get("adaugare"):
+                continue
+            buy = o.type in (mt5.ORDER_TYPE_BUY_LIMIT, mt5.ORDER_TYPE_BUY_STOP)
+            baza = [p for p in self.deschise() if p.symbol.lower() == o.symbol.lower() and (self.sensul(p) == "BUY") == buy and not self.e_strain(p)]
+            veche = time.time() - int(self.id_trade(o), 16) > ore * 3600
+            if baza and not veche:
+                continue
+            r = mt5.order_send({"action": mt5.TRADE_ACTION_REMOVE, "order": o.ticket})
+            if r is not None and r.retcode == mt5.TRADE_RETCODE_DONE:
+                out.append(f"🧹 {o.symbol.upper()}: am sters limita de adaugare, " + ("au trecut 24 de ore." if baza else "trade-ul s-a inchis."))
+        return out
+
     def in_asteptare(self):
         if self.dry or mt5 is None:
             return []

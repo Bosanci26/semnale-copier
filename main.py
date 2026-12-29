@@ -68,7 +68,7 @@ CFG = {
     "BE_ALT": os.environ.get("BE_ALT") or "0.5",       # straine: BE dupa atata din distanta pana la SL
     "RISK_PRUDENT": os.environ.get("RISK_PRUDENT") or "5",   # cand Dani zice ca e riscant
     "RISK_ADD": os.environ.get("RISK_ADD") or "95",    # "mai adaugam pozitii": cat pune in joc, ca Dani (doar demo)
-    "BE_ADD": os.environ.get("BE_ADD") or "0.4",       # pozitiile adaugate: BE dupa atata din distanta pana la SL
+    "BE_ADD": os.environ.get("BE_ADD") or "1.0",       # pozitiile adaugate: BE dupa atata din distanta pana la SL
     "ADAUGA_REAL": os.environ.get("ADAUGA_REAL") or "nu",   # se hotaraste pe 31 ianuarie
     "RISC_DEMO": os.environ.get("RISC_DEMO") or "urma",   # demo: riscul trade-ului dinainte al lui Dani; fix = RISK_MIN/MAX
     "RISC_CA_EL": os.environ.get("RISC_CA_EL") or "live",
@@ -921,6 +921,8 @@ async def paza_be():
     esuate = {}
     while True:
         try:
+            for t in executor.curata_limite():
+                await anunta(t)
             rez = executor.be_dupa_tp1()
             strain = [x for x in executor.be_straine() if x[1] is None or esuate.get(x[0].ticket) != x[1]]
             if strain:
@@ -1009,19 +1011,20 @@ async def adauga_pozitii(sym, msg):
         return
     # cei care au adaugat tarziu pe NZDJPY (87.38-87.52 fata de 87.20 la Dani) au pierdut pe adaugari
     atunci = executor.pret_la(sym, msg.date.timestamp()) if msg is not None else None
-    if atunci and s * (acum - atunci) > 0.25 * abs(atunci - bun[0]):
-        await alarma(f"⚠️ Dani zice sa mai adaugam pe {sym}, dar pretul a fugit de la {atunci:g} la {acum:g} de cand a scris. NU adaug asa tarziu.")
-        return
+    # atunci pun limita la pretul lui: daca se intoarce, intram ca el; daca nu, nu alergam dupa pret
+    fugit = bool(atunci) and s * (acum - atunci) > 0.25 * abs(atunci - bun[0]) and s * (atunci - bun[0]) > 0
     if mid:
         facute.append(mid)       # inainte de ordin: la o cadere nu adauga de doua ori
         del facute[:-50]
         stil.salveaza()
-    r = await asyncio.to_thread(executor.execute, {"symbol": sym, "side": side, "order_type": "MARKET", "entry": None, "sl": bun[0],
+    r = await asyncio.to_thread(executor.execute, {"symbol": sym, "side": side, "order_type": "LIMIT" if fugit else "MARKET",
+                                                     "entry": atunci if fugit else None, "asteapta": fugit, "sl": bun[0],
                                                      "sl_pips": None, "tps": tps, "risk": None, "sursa": "dani", "adaugare": True,
                                                      "parinte": executor.id_trade(poz[0])})
     bune = [o for o in r.get("orders") or [] if o.get("ok")]
     await alarma(f"➕ Dani zice sa mai adaugam pe {sym}: " + (
-        f"am mai intrat {side}, SL {bun[0]:g}\n" + "\n".join(f"   {o['lot']} lot -> TP {o['tp']:g}" for o in bune)
+        (f"pretul a fugit de la {atunci:g} la {acum:g}, asa ca am pus LIMITA {side} la {atunci:g}, SL {bun[0]:g}\n" if fugit else
+         f"am mai intrat {side}, SL {bun[0]:g}\n") + "\n".join(f"   {o['lot']} lot -> TP {o['tp']:g}" for o in bune)
         + f"\n   in joc pana la {executor.ultimul_risc:g}% din cont" + (f" ({executor.risc_motiv})" if executor.risc_motiv else "") if bune else f"NU am intrat: {r.get('error') or 'ordin respins'}"))
 
 
