@@ -243,10 +243,12 @@ class Executor:
 
     def be_straine(self):
         """La straine, BE repede: cand pretul a mers jumatate din distanta pana la SL (BE_ALT)."""
-        prag, gata = float(self.cfg.get("BE_ALT") or 0.5), []
+        gata = []
         for p in self.deschise():
-            if not p.sl or not self.e_strain(p):
+            adaugata = bool(self.info(self.id_trade(p)).get("adaugare"))
+            if not p.sl or not (adaugata or self.e_strain(p)):
                 continue
+            prag = float(self.cfg.get("BE_ADD") or 0.4) if adaugata else float(self.cfg.get("BE_ALT") or 0.5)
             s = 1 if p.type == mt5.POSITION_TYPE_BUY else -1
             tick = mt5.symbol_info_tick(p.symbol)
             acum = (tick.bid if s == 1 else tick.ask) if tick else 0
@@ -361,6 +363,25 @@ class Executor:
         if not info:
             return 0.0
         return abs(entry - sl) / (info.trade_tick_size or info.point) * info.trade_tick_value
+
+    def _taie_la_levier(self, bsymbol, side, pret, loturi):
+        """Cu SL foarte aproape, procentul singur ar da loturi uriase: nu trec de expunerea lui (cam 350 x contul) si de marja libera."""
+        info, acc = mt5.symbol_info(bsymbol), mt5.account_info()
+        marja = mt5.order_calc_margin(mt5.ORDER_TYPE_BUY if side == "BUY" else mt5.ORDER_TYPE_SELL, bsymbol, 1.0, float(pret))
+        if not loturi or not marja or not info or not acc:
+            return []
+        levier, deja = getattr(acc, "leverage", 0) or 500, getattr(acc, "margin", 0) or 0
+        maxim = min((float(self.cfg.get("ADD_LEVIER") or 350) * acc.balance / levier - deja) / marja, 0.9 * acc.margin_free / marja)
+        total = sum(loturi)
+        if total <= maxim:
+            return loturi
+        pas = info.volume_step or 0.01
+        taiate = [round(math.floor(l * max(0, maxim) / total / pas + 1e-9) * pas, 2) for l in loturi]
+        return [l for l in taiate if l >= info.volume_min]
+
+    def e_real(self):
+        a = self.cont()
+        return bool(a) and a.trade_mode == mt5.ACCOUNT_TRADE_MODE_REAL
 
     def _loturi(self, bsymbol, side, entry, sl, risk_pct, n):
         """Lista de loturi (cate unul pe TP, primele TP-uri intai). Suma lor NU depaseste
@@ -535,9 +556,14 @@ class Executor:
             rp = float(self.cfg.get("RISK_ALT") or 2)
         elif ca_el and not sig.get("id"):      # la completari riscul e deja socotit
             rp = ca_el
+        if sig.get("adaugare"):
+            # "exact ca el" (29 dec, Lucian, doar pe demo): 3 loturi pe 518 $, adica aproape tot contul pana la SL
+            rp, self.risc_motiv = float(self.cfg.get("RISK_ADD") or 95), "adaugare ca Dani, aproape tot contul"
         self.ultimul_risc = rp
         log.info("Risc ales: %.1f%% (semnal evaluat ca risc=%s)", rp, sig.get("risk") or "necunoscut")
         loturi = self._loturi(bsymbol, side, ref, sl, rp, len(tps))
+        if sig.get("adaugare"):
+            loturi = self._taie_la_levier(bsymbol, side, ref, loturi)
         if not loturi:
             log.error("REFUZ: nici lotul minim pe %s nu incape in %.1f%% risc.", bsymbol, rp)
             return {"error": f"lotul minim pe {bsymbol} ar risca mai mult de {rp:g}%"}
@@ -562,7 +588,7 @@ class Executor:
             self._nr = max(int(time.time()), getattr(self, "_nr", 0) + 1)     # unic si la doua semnale in aceeasi secunda
             tid = f"{self._nr:x}"
             self._tine_minte(tid, "alt" if strain else "dani", symbol=sig["symbol"], side=side, risc=rp, sl=sl,
-                             intrarea_noastra=ref, intrarea_lui=sig.get("entry"), parinte=sig.get("parinte"),
+                             intrarea_noastra=ref, intrarea_lui=sig.get("entry"), parinte=sig.get("parinte"), adaugare=bool(sig.get("adaugare")),
                              din_plan=sig.get("risk") == "video")
         results = []
         for p in plan:

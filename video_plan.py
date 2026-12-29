@@ -301,4 +301,4 @@ def analizeaza(cale, descriere=""):
         intrebare = f"Caption: {descriere or '-'}\n\nTranscript:\n{text or '(no speech)'}"
         r = _amandoua(intrebare, imagini)
     return {"rezumat": str(r[0].get("summary") or ""), "transcriere": text,
-            "idei": idei(r), "planuri": combina([x.get("plans") or [] for x in r])}
+            "cadre": [b for _, b in imagini], "idei": idei(r), "planuri": combina([x.get("plans") or [] for x in r])}

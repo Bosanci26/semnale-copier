@@ -65,6 +65,9 @@ CFG = {
     "MAX_ALT": os.environ.get("MAX_ALT") or "3",
     "STOP_SL": os.environ.get("STOP_SL") or "2",
     "BE_ALT": os.environ.get("BE_ALT") or "0.5",       # straine: BE dupa atata din distanta pana la SL
+    "RISK_ADD": os.environ.get("RISK_ADD") or "95",    # "mai adaugam pozitii": cat pune in joc, ca Dani (doar demo)
+    "BE_ADD": os.environ.get("BE_ADD") or "0.4",       # pozitiile adaugate: BE dupa atata din distanta pana la SL
+    "ADAUGA_REAL": os.environ.get("ADAUGA_REAL") or "nu",   # se hotaraste pe 31 ianuarie
     "RISC_DEMO": os.environ.get("RISC_DEMO") or "urma",   # demo: riscul trade-ului dinainte al lui Dani; fix = RISK_MIN/MAX
     "RISC_CA_EL": os.environ.get("RISC_CA_EL") or "live",
     "FIXED_LOT": os.environ.get("FIXED_LOT") or None,
@@ -251,7 +254,12 @@ async def proceseaza_video(msg):
         _video_in_lucru.discard(msg.id)
     log.info("TRANSCRIERE:\n%s", r["transcriere"])
     await raporteaza(f"🎥 Analiza video: {msg.message or ''}", r, noi, msg)
-    if cui == "dani":
+    if cui == "dani" and len(r["transcriere"]) < 200:
+        # inregistrare de ecran fara explicatii: de obicei contul lui. Loturile se vad la inceput, soldul la final
+        c = r.get("cadre") or []
+        for i in sorted({0, len(c) // 2, len(c) - 1}) if c else []:
+            await invata_stil(c[i], msg.chat_id)
+    elif cui == "dani":
         await directia_zilei(ziua=msg.date.timestamp())
 
 
@@ -848,7 +856,7 @@ async def paza_be():
             strain = [x for x in executor.be_straine() if x[1] is None or esuate.get(x[0].ticket) != x[1]]
             if strain:
                 esuate.update({p.ticket: e for p, e in strain if e})
-                await alarma(text_be(strain, "trade strain, a mers jumatate din distanta pana la SL"))
+                await alarma(text_be(strain, "a mers destul in directia noastra"))
             # un esec se incearca mai departe, dar il anunt o singura data
             noi = [(p, e) for p, e in rez if e is None or esuate.get(p.ticket) != e]
             esuate.update({p.ticket: e for p, e in rez if e})
@@ -912,6 +920,9 @@ async def adauga_pozitii(sym, msg):
     if msg is not None and time.time() - msg.date.timestamp() > 900:
         await alarma(f"⚠️ Dani a zis sa mai adaugam pe {sym}, dar mesajul e vechi de peste 15 minute. NU am intrat, hotaraste tu.")
         return
+    if executor.e_real() and CFG["ADAUGA_REAL"].lower() != "da":
+        await alarma(f"⚠️ Dani zice sa mai adaugam pe {sym}. Pe contul REAL nu adaug singur, hotaraste tu.")
+        return
     poz = [p for p in executor.deschise(sym) if not executor.e_strain(p)]
     if not poz or len({p.type for p in poz}) != 1:
         await alarma(f"⚠️ Dani zice sa mai adaugam pe {sym}, dar " + ("nu avem pozitia lui" if not poz else "avem pozitii in ambele sensuri")
@@ -920,7 +931,8 @@ async def adauga_pozitii(sym, msg):
     side = executor.sensul(poz[0])
     s, acum = (1 if side == "BUY" else -1), executor._pret({"symbol": sym, "side": side})
     lui = stil.trade_lui(sym, side, poz[0].price_open)
-    bun = [x for x in (executor.info(executor.id_trade(poz[0])).get("sl"), lui and lui["R"] is None and lui["sl"], poz[0].sl)
+    # "SL identic" = cel de acum al pozitiei (la el era deja peste intrare), apoi cel din semnal
+    bun = [x for x in (poz[0].sl, executor.info(executor.id_trade(poz[0])).get("sl"), lui and lui["R"] is None and lui["sl"])
            if x and acum and s * (acum - x) > 0]
     tps = sorted({p.tp for p in poz if p.tp and acum and s * (p.tp - acum) > 0})
     if not bun or not tps:
@@ -936,7 +948,7 @@ async def adauga_pozitii(sym, msg):
     bune = [o for o in r.get("orders") or [] if o.get("ok")]
     await alarma(f"➕ Dani zice sa mai adaugam pe {sym}: " + (
         f"am mai intrat {side}, SL {bun[0]:g}\n" + "\n".join(f"   {o['lot']} lot -> TP {o['tp']:g}" for o in bune)
-        + f"\n   risc {executor.ultimul_risc:g}%" if bune else f"NU am intrat: {r.get('error') or 'ordin respins'}"))
+        + f"\n   in joc pana la {executor.ultimul_risc:g}% din cont, ca Dani" if bune else f"NU am intrat: {r.get('error') or 'ordin respins'}"))
 
 
 async def inchidere_ceruta(text, cui="dani", msg=None):
