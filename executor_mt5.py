@@ -487,6 +487,16 @@ class Executor:
         return (f"pret {c[-1]:g}, {'peste' if c[-1] > E[-1] else 'sub'} EMA50 zilnica, care {'urca' if E[-1] > E[-6] else 'coboara'}; "
                 f"la {100 * (c[-1] - lo) / (hi - lo or 1):.0f}% din miscarea ultimelor 5 zile ({lo:g}-{hi:g})")
 
+    def pret_la(self, symbol, t):
+        """Pretul din minutul in care a scris el (t = ora mesajului). None = nu pot afla."""
+        self._ora_server()
+        dec = getattr(self, "_decalaj", 2) * 3600
+        bare = mt5.copy_rates_from_pos(self._broker_symbol(symbol), mt5.TIMEFRAME_M1, 0, int((time.time() - t) / 60) + 4)
+        if bare is None:
+            return None
+        inainte = [b for b in bare if b["time"] <= t + dec]
+        return float(inainte[-1]["close"]) if len(inainte) else None
+
     def din_grafic(self, x):
         """Un trade al lui pe care nu l-am prins: (rezultat in R, cand) din barele de 5 minute, ca la noi:
         riscul impartit egal pe TP-uri, BE dupa TP1. None = inca deschis sau nu am date."""

@@ -1007,6 +1007,11 @@ async def adauga_pozitii(sym, msg):
     if not bun or not tps:
         await alarma(f"⚠️ Dani zice sa mai adaugam pe {sym}, dar nu stiu sigur " + ("SL-ul" if not bun else "TP-ul") + " lui. NU am intrat.")
         return
+    # cei care au adaugat tarziu pe NZDJPY (87.38-87.52 fata de 87.20 la Dani) au pierdut pe adaugari
+    atunci = executor.pret_la(sym, msg.date.timestamp()) if msg is not None else None
+    if atunci and s * (acum - atunci) > 0.25 * abs(atunci - bun[0]):
+        await alarma(f"⚠️ Dani zice sa mai adaugam pe {sym}, dar pretul a fugit de la {atunci:g} la {acum:g} de cand a scris. NU adaug asa tarziu.")
+        return
     if mid:
         facute.append(mid)       # inainte de ordin: la o cadere nu adauga de doua ori
         del facute[:-50]
