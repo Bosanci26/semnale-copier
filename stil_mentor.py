@@ -201,6 +201,9 @@ class Stil:
         for x in self.d["trades_dani"]:      # inchis de el pe 29 dec la 87.423, stiut din inregistrarea contului lui
             if x["R"] is None and (x["symbol"], x["entry"]) == ("NZDJPY", 86.922) and time.time() > 1798530540:
                 x.update(R=0.94, gata=1798530540, nota="a adaugat 3 pozitii de 1.00 lot pe la 87.20 cu 518 $ in cont si a inchis tot la 87.423; contul 518 -> 1021 $")
+        P = self.d.get("prudent", {})      # 29 dec: avertizare inteleasa gresit pe aur ("nu am vrut sa fim over exposed")
+        if P.get("XAUUSD", 9e12) < 1798546429:
+            del P["XAUUSD"]
         self.salveaza()   # tin minte de cand am inceput, si dupa repornire
 
     def salveaza(self):
