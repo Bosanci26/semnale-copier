@@ -1124,13 +1124,10 @@ async def jurnalul_meu():
             if azi.tm_wday == 6 and azi.tm_hour >= 18 and stil.d["raport_la"] != zi:
                 stil.d["raport_la"] = zi
                 stil.salveaza()
-                await anunta(stil.raport_challenge(executor.info, {executor.id_trade(p) for p in executor.deschise()}, executor.sold()))
-                await anunta(stil.raport_meu() + "\n\n" + (stil.raport(CFG["RISK_MAX"]) + "\n\n").lstrip()
-                             + stil.ce_am_invatat() + "\n" + stil.text_risc(executor.sold()))
-                if (t := await asyncio.to_thread(caiet.gandeste)):
-                    await anunta(t)
-                if stil.jurnal():
-                    await anunta(stil.jurnal()[:4000])
+                # raportul de duminica: scos la cererea lui (29 dec). Se calculeaza in tacere, ramane in jurnal si in caiet
+                log.info("RAPORT:\n%s\n\n%s\n%s", stil.raport_challenge(executor.info, {executor.id_trade(p) for p in executor.deschise()}, executor.sold()),
+                         stil.raport_meu(), stil.ce_am_invatat())
+                await asyncio.to_thread(caiet.gandeste)
         except Exception as e:
             log.warning("jurnalul: %s", e)
 
