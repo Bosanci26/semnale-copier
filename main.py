@@ -34,6 +34,7 @@ from planuri import Planuri
 import video_plan
 import ai_parser
 import stil_mentor
+import caiet as caietul
 
 load_dotenv(os.path.join(HERE, ".env"), override=True)
 
@@ -83,6 +84,7 @@ planuri = Planuri(executor,
                   zile=float(os.environ.get("VIDEO_ZILE") or 3),
                   permite_real=os.environ.get("VIDEO_REAL", "true").lower() == "true")
 stil = stil_mentor.Stil(os.path.join(HERE, "stil.json"))   # cum risca el, din pozele cu contul lui
+caiet = caietul.Caiet(os.path.join(HERE, "caiet.json"))    # tot ce posteaza Dani, ca sa-i invatam gandirea
 executor.risc_mentor = stil.risc_ca_el
 executor.risc_urma = stil.risc_urma
 executor.prudent = stil.prudent
@@ -266,6 +268,7 @@ async def proceseaza_video(msg):
     finally:
         _video_in_lucru.discard(msg.id)
     log.info("TRANSCRIERE:\n%s", r["transcriere"])
+    _sarcini.append(asyncio.create_task(in_caiet(msg, f"{r['transcriere'][:12000]}\n(rezumat: {r['rezumat']})")))
     await raporteaza(f"🎥 Analiza video: {msg.message or ''}", r, noi, msg)
     if cui == "dani" and len(r["transcriere"]) < 200:
         # inregistrare de ecran fara explicatii: de obicei contul lui. Loturile se vad la inceput, soldul la final
@@ -363,6 +366,7 @@ async def directia_zilei(la_pornire=False, ziua=None, incercare=1):
             r = await asyncio.to_thread(video_plan.directia, "\n\n".join(reversed(bucati)), poze[::-1], luni)
             if r:
                 stil.d["directie_ver"] = 2
+                caiet.directie(r)
                 stil.d["directie_la"], stil.d["directie"] = [azi, ultimul], r
                 stil.salveaza()
                 await anunta(video_plan.text_directie(r, luni))
@@ -494,8 +498,58 @@ async def poza_fara_text(cand):
         await alarma("👁 Dani a pus poze, dar la mine NU a ajuns niciun text. Uita-te pe grup daca cere ceva la trade-uri.")
 
 
+async def in_caiet(msg, voce=None):
+    """Nota in caiet: textul, poza descrisa, vocea si piata din clipa aia. In spate, sa nu intarzie trade-urile."""
+    try:
+        if (await al_cui(msg))[0] != "dani":
+            return
+        text, t = msg.message or "", msg.date.timestamp()
+        img = None if caiet.d["postari"].get(str(msg.id), {}).get("poza") else await _imagine(msg)
+        poza = await asyncio.to_thread(caietul.descrie_poza, img) if img else None
+        piata = {}
+        if time.time() - t < 1800:      # la postari vechi piata de acum nu mai spune nimic
+            for s in caietul.perechi(f"{text} {voce or ''} {poza or ''}")[:4]:
+                if (p := await asyncio.to_thread(executor.piata, s)):
+                    piata[s] = p
+        if text or voce or poza:
+            caiet.post(msg.id, t, text, voce, poza, piata)
+    except Exception as e:
+        log.warning("caiet: %s", e)
+
+
+async def umple_caietul():
+    """La pornire: ce a postat Dani de la inceputul challenge-ului 2 (23 dec 2026) si nu e inca in caiet."""
+    try:
+        L = []
+        for ch in CANALE:
+            async for m in client.iter_messages(ch, limit=1000):
+                if m.date.timestamp() < 1797984000:
+                    break
+                if not caiet.are(m.id):
+                    L.append(m)
+        for m in reversed(L):
+            await in_caiet(m, await vocea_din_video(m) if _e_video(m) and (await al_cui(m))[0] == "dani" else None)
+        if L:
+            log.info("Caiet: %d postari vechi trecute, %d in total.", len(L), len(caiet.d["postari"]))
+        if caiet.d["reguli"] is None and caiet.d["postari"]:
+            await lectii_noi()
+            if (t := await asyncio.to_thread(caiet.gandeste)):
+                await anunta(t)
+    except Exception as e:
+        log.warning("umplu caietul: %s", e)
+
+
+async def lectii_noi():
+    for x in caiet.fara_lectie(stil.d.get("trades_dani", []))[:3]:
+        l = await asyncio.to_thread(caiet.lectie, x)
+        if l:
+            await anunta(caiet.text_lectie(l))
+
+
 async def primeste(msg, doar_gestiune=False):
     _tine(msg)
+    if not _e_video(msg):
+        _sarcini.append(asyncio.create_task(in_caiet(msg)))
     if _e_video(msg):
         if not doar_gestiune or time.time() - msg.date.timestamp() < 86400:
             _sarcini.append(asyncio.create_task(proceseaza_video(msg)))     # dureaza minute, nu tine pe loc mesajele
@@ -975,6 +1029,12 @@ async def inchidere_ceruta(text, cui="dani", msg=None):
     # mesajele straine nu ating trade-urile lui Dani si nici pe cele puse de mana
     poz, ast = ([x for x in l if cui == "dani" or executor.e_strain(x)] for l in (executor.deschise(), executor.in_asteptare()))
     if not poz and not ast:
+        # inchide un trade pe care nu l-am prins: macar notam cum s-a terminat
+        nestiute = {x["symbol"] for x in stil.d.get("trades_dani", []) if x["R"] is None and not x.get("tid")}
+        if cui == "dani" and nestiute and _INCHIDE.search(text):
+            r = await asyncio.to_thread(ai_parser.citeste_inchidere, text, sorted(nestiute))
+            if r and r[0] == "close" and r[2] in nestiute:
+                stil.inchis_de_el(r[2], executor._pret({"symbol": r[2], "side": "SELL"}))
         if cui == "dani" and _ADAUGA.search(text) and re.search(r"identic|la fel|acela[sș]i|pozi[tț]i", text, re.I):
             await alarma(f"⚠️ Dani zice sa mai adaugam, dar nu avem trade-ul lui. NU am intrat. „{text[:200]}”")
         return False
@@ -1016,6 +1076,8 @@ async def inchidere_ceruta(text, cui="dani", msg=None):
             L.append(f"   ⚠️ {rau} ordine in asteptare NU s-au putut sterge")
         if cui == "dani" and planuri.anuleaza(sym, "el a inchis / anulat"):
             L.append("   planul urmarit a fost anulat")
+    if act == "close" and cui == "dani":
+        stil.inchis_de_el(sym, executor._pret({"symbol": sym, "side": "SELL"}))
     if act in ("close", "part"):
         for p, vol, err in executor.inchide(ale_lui, 100 if act == "close" else (pct or 50)):
             L.append(f"   {p.symbol.upper()} {vol:g} din {p.volume:g} loturi inchise" if err is None
@@ -1045,6 +1107,7 @@ async def jurnalul_meu():
                 if x.get("tid") and x["R"] is None:
                     x["risc_nostru"] = executor.info(x["tid"]).get("risc")
             stil.rezultate(desch, executor.din_grafic)
+            await lectii_noi()
             aflat = stil.invata()
             if aflat:
                 await anunta(stil.text_dedus(aflat) + "\n\n" + stil.ce_am_invatat())
@@ -1056,6 +1119,8 @@ async def jurnalul_meu():
                 await anunta(stil.raport_challenge(executor.info, {executor.id_trade(p) for p in executor.deschise()}, executor.sold()))
                 await anunta(stil.raport_meu() + "\n\n" + (stil.raport(CFG["RISK_MAX"]) + "\n\n").lstrip()
                              + stil.ce_am_invatat() + "\n" + stil.text_risc(executor.sold()))
+                if (t := await asyncio.to_thread(caiet.gandeste)):
+                    await anunta(t)
                 if stil.jurnal():
                     await anunta(stil.jurnal()[:4000])
         except Exception as e:
@@ -1121,6 +1186,7 @@ def main():
     client.loop.create_task(jurnalul_meu())
     client.loop.create_task(prinde_ratate(prima=prima))
     client.loop.create_task(paza_video())
+    client.loop.create_task(umple_caietul())
     client.run_until_disconnected()
 
 

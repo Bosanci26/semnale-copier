@@ -198,6 +198,9 @@ class Stil:
         self.d.setdefault("trades_dani", [{"t": 1798043460, "symbol": "NZDJPY", "side": "BUY", "entry": 86.922, "sl": 86.387,
                                            "tps": [87.1, 87.75], "tid": None, "R": None, "gata": None, "deschis_la": 1798043460}])
         self.d.setdefault("solduri", [[1798043460, 518.65]])
+        for x in self.d["trades_dani"]:      # inchis de el pe 29 dec la 87.423, stiut din inregistrarea contului lui
+            if x["R"] is None and (x["symbol"], x["entry"]) == ("NZDJPY", 86.922) and time.time() > 1798530540:
+                x.update(R=0.94, gata=1798530540, nota="a adaugat 3 pozitii de 1.00 lot pe la 87.20 cu 518 $ in cont si a inchis tot la 87.423; contul 518 -> 1021 $")
         self.salveaza()   # tin minte de cand am inceput, si dupa repornire
 
     def salveaza(self):
@@ -308,6 +311,27 @@ class Stil:
                     and abs(l["entry"] - x["intrari"][0]) <= 0.35 * abs(l["entry"] - l["sl"])):
                 return l
         return None
+
+    def inchis_de_el(self, symbol, pret):
+        """A zis sa inchidem un trade pe care noi nu l-am prins: rezultatul e cel de la pretul de acum."""
+        for x in self.d.get("trades_dani", []):
+            if x["symbol"] == symbol and x["R"] is None and not x.get("tid") and pret:
+                s = 1 if x["side"] == "BUY" else -1
+                x["R"], x["gata"] = round(s * (pret - x["entry"]) / abs(x["entry"] - x["sl"]), 2), time.time()
+        self.salveaza()
+
+    def trei_conturi(self, info, grup):
+        """Aceleasi trade-uri ale lui, cu trei feluri de adaugare: tot contul, 30%, deloc."""
+        B = {95: 500.0, 30: 500.0, 0: 500.0}
+        n = 0
+        for _, g, i, k in sorted(((g["t"], g, info(k), k) for k, g in grup.items()), key=lambda x: x[0]):
+            if i.get("sursa") != "dani" or not i.get("risc"):
+                continue
+            R = g["pct"] / i["risc"]
+            n += bool(i.get("adaugare"))
+            for f in B:
+                B[f] *= max(0, 1 + R * (f if i.get("adaugare") else i["risc"]) / 100)
+        return (f"Adaugarile ({n}): din 500 ar fi acum {B[95]:.0f} cu tot contul, {B[30]:.0f} cu 30%, {B[0]:.0f} fara adaugari") if n else None
 
     def _bani(self, t, cand, bani):
         B = self.d.setdefault("bani", [])
@@ -571,6 +595,8 @@ class Stil:
                        for _, _, i in T if i.get("intrarea_lui") and i.get("intrarea_noastra") and i.get("sl") and i["intrarea_noastra"] != i["sl"]]
                 if dif:
                     L.append(f"Intram cu {sum(dif) / len(dif) * 100:+.0f}% din distanta pana la SL fata de el (plus = mai prost)")
+        if (tc := self.trei_conturi(info, grup)):
+            L.append(tc)
         L.append("(R = de cate ori riscul: -1R e un SL, +2R e castig dublu)")
         return "\n".join(L)
 

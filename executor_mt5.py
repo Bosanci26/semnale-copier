@@ -466,6 +466,27 @@ class Executor:
         t = mt5.symbol_info_tick(self._broker_symbol(sig["symbol"])) if mt5 is not None else None
         return (t.ask if sig["side"] == "BUY" else t.bid) if t else None
 
+    def piata(self, symbol):
+        """Cum arata piata acum pe o pereche, in cateva cuvinte: trend zilnic fata de EMA 50 si unde e pretul in ultimele 5 zile."""
+        if self.dry or mt5 is None:
+            return None
+        bs = self._broker_symbol(symbol)
+        z = None
+        for _ in range(4):
+            z = mt5.copy_rates_from_pos(bs, mt5.TIMEFRAME_D1, 0, 160)
+            if z is not None and len(z) >= 60:
+                break
+            time.sleep(0.5)
+        if z is None or len(z) < 60:
+            return None
+        c, e, E = [float(b["close"]) for b in z], None, []
+        for x in c:
+            e = x if e is None else e + (x - e) * 2 / 51
+            E.append(e)
+        lo, hi = min(float(b["low"]) for b in z[-5:]), max(float(b["high"]) for b in z[-5:])
+        return (f"pret {c[-1]:g}, {'peste' if c[-1] > E[-1] else 'sub'} EMA50 zilnica, care {'urca' if E[-1] > E[-6] else 'coboara'}; "
+                f"la {100 * (c[-1] - lo) / (hi - lo or 1):.0f}% din miscarea ultimelor 5 zile ({lo:g}-{hi:g})")
+
     def din_grafic(self, x):
         """Un trade al lui pe care nu l-am prins: (rezultat in R, cand) din barele de 5 minute, ca la noi:
         riscul impartit egal pe TP-uri, BE dupa TP1. None = inca deschis sau nu am date."""
