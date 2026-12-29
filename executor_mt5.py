@@ -186,7 +186,10 @@ class Executor:
             return None
         tid, p0 = ids.pop(), poz[0]
         self._tine_minte(tid, "dani")
-        lipsa = (self._risc_mentor() or self._risk_pct({"tps": [p.tp for p in poz]})) - (
+        tinta = self._risc_mentor() or self._risk_pct({"tps": [p.tp for p in poz]})
+        if self.e_prudent(symbol or p0.symbol):
+            tinta = min(tinta, float(self.cfg.get("RISK_PRUDENT") or 5))
+        lipsa = tinta - (
             self.info(tid).get("risc") or float(self.cfg.get("RISK_ALT") or 2))
         return self._completeaza(tid, poz, lipsa, symbol)
 
@@ -224,6 +227,8 @@ class Executor:
             return f"El risca cam {risc_lui:g}%, noi {nostru or '?'}%."
         if abs(risc_lui - nostru) <= 0.15 * nostru:
             return f"Riscul e deja ca al lui: el cam {risc_lui:g}%, noi {nostru:g}%."
+        if risc_lui > nostru and self.e_prudent(symbol):
+            return f"El risca cam {risc_lui:g}%, noi {nostru:g}%. Nu maresc, pentru ca a zis ca e riscant."
         if risc_lui > nostru:
             r = self._completeaza(tid, poz, risc_lui - nostru, symbol)
             n = sum(o["lot"] for o in r.get("orders") or [] if o.get("ok"))
@@ -284,6 +289,11 @@ class Executor:
             out.append((p, err))
         return out
 
+    prudent = None          # functie: simbol -> a avertizat Dani ca e riscant?
+
+    def e_prudent(self, symbol):
+        return bool(self.prudent and symbol and self.prudent(str(symbol).upper()))
+
     risc_urma = None        # functie: () -> (procent, simbol, fel) sau None
     risc_motiv = None
     risc_mentor = None      # functie: sold -> (procent sau None, cate trade-uri)
@@ -341,7 +351,7 @@ class Executor:
         return bool(info) and (mod == "da" or info.trade_mode == mt5.ACCOUNT_TRADE_MODE_REAL)
 
     def risc_dani(self):
-        """Cat riscam acum la un trade de-al lui Dani."""
+        """Cat riscam acum la un trade de-al lui Dani (daca n-a avertizat ca e riscant)."""
         return self._risc_mentor() or self.risk_max
 
     def _risk_pct(self, sig):
@@ -559,6 +569,10 @@ class Executor:
         if sig.get("adaugare"):
             # "exact ca el" (29 dec, Lucian, doar pe demo): 3 loturi pe 518 $, adica aproape tot contul pana la SL
             rp, self.risc_motiv = float(self.cfg.get("RISK_ADD") or 95), "adaugare ca Dani, aproape tot contul"
+        if not strain and self.e_prudent(sig["symbol"]):
+            mic = float(self.cfg.get("RISK_PRUDENT") or 5)
+            if rp > mic:
+                rp, self.risc_motiv = mic, "Dani a zis ca e riscant"
         self.ultimul_risc = rp
         log.info("Risc ales: %.1f%% (semnal evaluat ca risc=%s)", rp, sig.get("risk") or "necunoscut")
         loturi = self._loturi(bsymbol, side, ref, sl, rp, len(tps))

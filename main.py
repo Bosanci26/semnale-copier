@@ -65,6 +65,7 @@ CFG = {
     "MAX_ALT": os.environ.get("MAX_ALT") or "3",
     "STOP_SL": os.environ.get("STOP_SL") or "2",
     "BE_ALT": os.environ.get("BE_ALT") or "0.5",       # straine: BE dupa atata din distanta pana la SL
+    "RISK_PRUDENT": os.environ.get("RISK_PRUDENT") or "5",   # cand Dani zice ca e riscant
     "RISK_ADD": os.environ.get("RISK_ADD") or "95",    # "mai adaugam pozitii": cat pune in joc, ca Dani (doar demo)
     "BE_ADD": os.environ.get("BE_ADD") or "0.4",       # pozitiile adaugate: BE dupa atata din distanta pana la SL
     "ADAUGA_REAL": os.environ.get("ADAUGA_REAL") or "nu",   # se hotaraste pe 31 ianuarie
@@ -84,6 +85,7 @@ planuri = Planuri(executor,
 stil = stil_mentor.Stil(os.path.join(HERE, "stil.json"))   # cum risca el, din pozele cu contul lui
 executor.risc_mentor = stil.risc_ca_el
 executor.risc_urma = stil.risc_urma
+executor.prudent = stil.prudent
 executor.la_semnal = stil.semnal
 _sl_lui = {}   # simbol -> ultimul SL citit din semnalul lui
 client = TelegramClient(os.path.join(HERE, "sesiune_telegram"), API_ID, API_HASH)
@@ -211,6 +213,15 @@ _video_in_lucru = set()
 VIDEO_INCERCARI = 3
 
 
+async def vezi_daca_e_riscant(text):
+    """Inaintea oricarui trade: daca Dani avertizeaza, 12 ore intram mic pe perechile alea."""
+    s = await asyncio.to_thread(ai_parser.zice_riscant, text)
+    if s:
+        stil.avertizare(s)
+        pe = "pe toate perechile" if "*" in s else "pe " + ", ".join(s)
+        await anunta(f"⚠️ Dani zice ca e riscant {pe}: 12 ore intram doar cu {CFG['RISK_PRUDENT']}%, si la adaugari.")
+
+
 async def proceseaza_video(msg):
     """Descarca video-ul, scoate planurile si le pune sub urmarire. Nu tace niciodata: spune cand incepe si cum s-a terminat."""
     if msg.id in planuri.date["video"] or msg.id in _video_in_lucru:
@@ -240,6 +251,8 @@ async def proceseaza_video(msg):
         stil.d.setdefault("transcrieri", {})[k] = r["transcriere"][:20000]
         for x in sorted(stil.d["transcrieri"], key=int)[:-6]:
             del stil.d["transcrieri"][x]
+        if cui == "dani":
+            await vezi_daca_e_riscant(r["transcriere"])
         noi = planuri.adauga(r["planuri"], msg.id, msg.date.timestamp(), cui)
     except Exception as e:
         log.exception("video neanalizat")
@@ -614,6 +627,8 @@ async def proceseaza_mesaj(msg, doar_gestiune=False):
     despre = text      # textul cu perechea din mesajul la care raspunde
     if text and simbolul(text) is None and (sr := await simbol_din_raspuns(msg)):
         despre = f"{text} [{sr}]"
+    if text and cui == "dani" and time.time() - msg.date.timestamp() < 12 * 3600:
+        await vezi_daca_e_riscant(despre)
     if img and cui == "dani":
         _sarcini.append(asyncio.create_task(invata_stil(img, msg.chat_id)))
 
@@ -948,7 +963,7 @@ async def adauga_pozitii(sym, msg):
     bune = [o for o in r.get("orders") or [] if o.get("ok")]
     await alarma(f"➕ Dani zice sa mai adaugam pe {sym}: " + (
         f"am mai intrat {side}, SL {bun[0]:g}\n" + "\n".join(f"   {o['lot']} lot -> TP {o['tp']:g}" for o in bune)
-        + f"\n   in joc pana la {executor.ultimul_risc:g}% din cont, ca Dani" if bune else f"NU am intrat: {r.get('error') or 'ordin respins'}"))
+        + f"\n   in joc pana la {executor.ultimul_risc:g}% din cont" + (f" ({executor.risc_motiv})" if executor.risc_motiv else "") if bune else f"NU am intrat: {r.get('error') or 'ordin respins'}"))
 
 
 async def inchidere_ceruta(text, cui="dani", msg=None):

@@ -427,6 +427,17 @@ class Stil:
         sigur = len(O) >= MIN_TRADEURI and any(x.get("fel") != "ghicit" for x in O)
         return (round(median(r), 1) if sigur else None), len(O)
 
+    def avertizare(self, simboluri):
+        """Dani a zis ca e riscant: 12 ore intram mic pe perechile astea ("*" = pe toate)."""
+        P = self.d.setdefault("prudent", {})
+        for x in simboluri:
+            P[x] = time.time()
+        self.salveaza()
+
+    def prudent(self, symbol, ore=12):
+        P = self.d.get("prudent", {})
+        return any(time.time() - P.get(k, 0) < ore * 3600 for k in ("*", symbol))
+
     def risc_urma(self):
         """Cu un trade in urma: (cat a riscat la cel mai nou trade al lui caruia ii stiu riscul, simbolul, felul)."""
         def cand(x):
