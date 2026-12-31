@@ -9,6 +9,13 @@ $l.WorkingDirectory = "$env:USERPROFILE\semnale-copier"
 $l.Save()
 Write-Host "Bot adaugat la pornire." -ForegroundColor Green
 
+# dupa intrarea automata (Autologon), ecranul se blocheaza singur in 3 minute; MT5 si botul merg mai departe
+$b = $sh.CreateShortcut("$startup\Blocare.lnk")
+$b.TargetPath = "$env:USERPROFILE\semnale-copier\blocare.bat"
+$b.WindowStyle = 7
+$b.Save()
+Write-Host "Blocarea ecranului adaugata la pornire." -ForegroundColor Green
+
 # MetaTrader 5
 $mt5 = Get-ChildItem "C:\Program Files","C:\Program Files (x86)" -Recurse -Filter terminal64.exe -ErrorAction SilentlyContinue | Select-Object -First 1
 if ($mt5) {
@@ -22,4 +29,4 @@ if ($mt5) {
 
 Write-Host ""
 Write-Host "GATA. La fiecare logare pe VPS pornesc singure MT5 + botul, iar botul se reporneste daca pica." -ForegroundColor Cyan
-Write-Host "Ca sa porneasca si dupa un RESTART al VPS-ului fara sa te loghezi tu: activeaza auto-logon (comanda netplwiz)."
+Write-Host "Intrarea automata dupa restart: Autologon (Sysinternals), activat de Lucian pe 31 dec 2026."
