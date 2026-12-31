@@ -201,6 +201,12 @@ class Stil:
         for x in self.d["trades_dani"]:      # inchis de el pe 29 dec la 87.423, stiut din inregistrarea contului lui
             if x["R"] is None and (x["symbol"], x["entry"]) == ("NZDJPY", 86.922) and time.time() > 1798530540:
                 x.update(R=0.94, gata=1798530540, nota="a adaugat 3 pozitii de 1.00 lot pe la 87.20 cu 518 $ in cont si a inchis tot la 87.423; contul 518 -> 1021 $")
+        unice = {}      # acelasi trade notat de doua ori (semnalul, apoi poza cu contul dupa cateva zile): ramane cel mai complet
+        for x in self.d["trades_dani"]:
+            k = (x["symbol"], x["side"], x["entry"], x["sl"])
+            if k not in unice or (unice[k]["R"] is None and x["R"] is not None) or (x.get("tid") and not unice[k].get("tid")):
+                unice[k] = {**unice.get(k, {}), **{a: b for a, b in x.items() if b is not None or a not in unice.get(k, {})}}
+        self.d["trades_dani"] = sorted(unice.values(), key=lambda x: x["t"])
         P = self.d.get("prudent", {})      # 29 dec: avertizare inteleasa gresit pe aur ("nu am vrut sa fim over exposed")
         if P.get("XAUUSD", 9e12) < 1798546429:
             del P["XAUUSD"]
@@ -284,6 +290,8 @@ class Stil:
         v = self.trade_lui(sig["symbol"], sig["side"], intrare)
         if v and not sig.get("adaugare") and time.time() - v["t"] < 3 * 86400 and v.get("R") is None:
             v["tid"] = tid or v.get("tid")
+        elif v and time.time() - v["t"] < 14 * 86400 and (v["entry"], v["sl"]) == (intrare, sig["sl"]):
+            pass        # exact acelasi trade, vazut din nou in poza cu contul
         else:
             T.append({"t": time.time(), "symbol": sig["symbol"], "side": sig["side"], "entry": intrare, "sl": sig["sl"],
                       "tps": sig.get("tps") or [], "tid": tid, "R": None, "gata": None})

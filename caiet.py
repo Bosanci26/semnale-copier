@@ -60,6 +60,11 @@ class Caiet:
                 os.replace(cale, cale + ".stricat")
                 log.warning("caiet stricat, pastrat ca .stricat, incep altul")
 
+        unice = {}
+        for l in self.d["lectii"]:
+            unice.setdefault(tuple(l["trade"]), l)
+        self.d["lectii"] = list(unice.values())
+
     def salveaza(self):
         with open(self.cale + ".tmp", "w", encoding="utf-8") as f:
             json.dump(self.d, f, ensure_ascii=False, indent=1)

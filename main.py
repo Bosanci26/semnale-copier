@@ -539,7 +539,15 @@ async def umple_caietul():
         log.warning("umplu caietul: %s", e)
 
 
+_lectii = asyncio.Lock()
+
+
 async def lectii_noi():
+    async with _lectii:         # pornirea si bucla de fundal nu scriu aceeasi lectie de doua ori
+        await _lectii_noi()
+
+
+async def _lectii_noi():
     for x in caiet.fara_lectie(stil.d.get("trades_dani", []))[:3]:
         l = await asyncio.to_thread(caiet.lectie, x)
         if l:
@@ -1005,6 +1013,11 @@ async def adauga_pozitii(sym, msg):
     # "SL identic" = cel de acum al pozitiei (la el era deja peste intrare), apoi cel din semnal
     bun = [x for x in (poz[0].sl, executor.info(executor.id_trade(poz[0])).get("sl"), lui and lui["R"] is None and lui["sl"])
            if x and acum and s * (acum - x) > 0]
+    # ca Dani: intai risca putin, apoi adauga doar cand piata e deja in avantajul lui (pe plus)
+    medie = sum(p.price_open * p.volume for p in poz) / sum(p.volume for p in poz)
+    if acum and s * (acum - medie) <= 0:
+        await alarma(f"⚠️ Dani zice sa mai adaugam pe {sym}, dar noi suntem pe minus acolo ({medie:g} -> {acum:g}). NU am adaugat, hotaraste tu.")
+        return
     tps = sorted({p.tp for p in poz if p.tp and acum and s * (p.tp - acum) > 0})
     if not bun or not tps:
         await alarma(f"⚠️ Dani zice sa mai adaugam pe {sym}, dar nu stiu sigur " + ("SL-ul" if not bun else "TP-ul") + " lui. NU am intrat.")
